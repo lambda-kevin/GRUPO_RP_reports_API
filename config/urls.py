@@ -11,7 +11,7 @@ from apps.usuarios.api_views import MeView, CookieTokenRefreshView, LogoutView
 from apps.reporteria.api_views import (
     DashboardResumenView, BancosListView, CarteraListView, LogEnvioListView,
     CarteraFacturasView, CarteraCiudadesView, CarteraProximosVencimientosView, CarteraAnalisisIAView,
-    CarteraComercialView, DashboardBancosView,
+    CarteraComercialView, CarteraGruposView, CarteraRegionesView, DashboardBancosView,
 )
 from apps.agente.api_views import ConversacionListCreateView, ConversacionDetailView, MensajeListCreateView
 
@@ -66,6 +66,8 @@ urlpatterns = [
     path("api/cartera/proximos-vencimientos/", CarteraProximosVencimientosView.as_view(), name="cartera-proximos"),
     path("api/cartera/analisis-ia/", CarteraAnalisisIAView.as_view(), name="cartera-analisis-ia"),
     path("api/cartera/comerciales/", CarteraComercialView.as_view(), name="cartera-comerciales"),
+    path("api/cartera/grupos/", CarteraGruposView.as_view(), name="cartera-grupos"),
+    path("api/cartera/regiones/", CarteraRegionesView.as_view(), name="cartera-regiones"),
     path("api/logs/", LogEnvioListView.as_view(), name="logs-list"),
 
     # Agente IA REST API
