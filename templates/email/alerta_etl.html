@@ -1,0 +1,5 @@
+{% extends "email/base_email.html" %}
+{% block content %}
+<p>Se detecto un error en el proceso ETL.</p>
+<p><strong>Detalle:</strong> {{ detalle }}</p>
+{% endblock %}

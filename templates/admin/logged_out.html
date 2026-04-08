@@ -1,0 +1,74 @@
+{% extends "unfold/layouts/unauthenticated.html" %}
+{% load static %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  .rp-logout-wrap {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    background:
+      radial-gradient(900px 420px at 90% -10%, rgba(86, 183, 129, 0.16), transparent 62%),
+      radial-gradient(760px 360px at -10% 110%, rgba(47, 125, 88, 0.12), transparent 62%),
+      #f8f7f3;
+  }
+
+  .rp-logout-card {
+    width: min(500px, 100%);
+    border: 1px solid #dce9df;
+    border-radius: 16px;
+    background: #fffefb;
+    box-shadow: 0 16px 34px rgba(31, 90, 65, 0.14);
+    padding: 24px;
+    text-align: center;
+  }
+
+  .rp-logout-card img {
+    width: 96px;
+    height: auto;
+    object-fit: contain;
+    display: block;
+    margin: 0 auto 12px;
+  }
+
+  .rp-logout-card h1 {
+    margin: 0 0 8px;
+    font-size: 28px;
+    color: #21302b;
+  }
+
+  .rp-logout-card p {
+    margin: 0 0 18px;
+    color: #4a665c;
+    font-size: 17px;
+    line-height: 1.4;
+  }
+
+  .rp-login-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #3c9566;
+    border-radius: 10px;
+    padding: 10px 18px;
+    background: linear-gradient(90deg, #2f7d58, #56b781);
+    color: #ffffff !important;
+    font-weight: 700;
+    text-decoration: none;
+    font-size: 16px;
+  }
+</style>
+{% endblock %}
+
+{% block base %}
+<div class="rp-logout-wrap">
+  <div class="rp-logout-card">
+    <img src="{% static 'branding/grupo-rp-noback.png' %}" alt="Grupo RP" />
+    <h1>Sesión cerrada</h1>
+    <p>Has salido del panel correctamente. Puedes volver a iniciar sesión cuando lo necesites.</p>
+    <a class="rp-login-btn" href="{% url 'admin:login' %}">Volver a iniciar sesión</a>
+  </div>
+</div>
+{% endblock %}

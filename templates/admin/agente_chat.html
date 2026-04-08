@@ -1,0 +1,1126 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  :root {
+    --rp-green-900: #1f5a41;
+    --rp-green-700: #2f7d58;
+    --rp-green-600: #3f9d6c;
+    --rp-green-500: #56b781;
+    --rp-green-100: #e9f7ef;
+    --rp-warm-bg: #f8f7f3;
+    --rp-surface: #fffefb;
+    --rp-border: #dce9df;
+    --rp-text-900: #21302b;
+    --rp-text-700: #445d54;
+    --rp-danger-700: #b34444;
+    --rp-danger-100: #fff2f2;
+    --rp-warn-700: #9a6600;
+    --rp-warn-100: #fff7e5;
+  }
+
+  body {
+    background:
+      radial-gradient(900px 400px at 90% -10%, rgba(86, 183, 129, 0.14), transparent 60%),
+      radial-gradient(700px 350px at -10% 110%, rgba(47, 125, 88, 0.12), transparent 65%),
+      var(--rp-warm-bg) !important;
+  }
+
+  #header,
+  .breadcrumbs {
+    display: none !important;
+  }
+
+  #main,
+  #content {
+    margin-top: 0 !important;
+    padding-top: 8px !important;
+  }
+
+  #content,
+  #content-main {
+    background: transparent !important;
+  }
+
+  .rp-shell {
+    display: grid;
+    gap: 14px;
+  }
+
+  .rp-status-bar {
+    display: grid;
+    gap: 10px;
+  }
+
+  .rp-status-top {
+    position: sticky;
+    top: 8px;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 12px;
+    align-items: center;
+    padding: 12px 16px;
+    border: 1px solid #b9dfc8;
+    border-radius: 14px;
+    background: linear-gradient(90deg, #e9f7ef 0%, #f0fbf4 100%);
+    box-shadow: 0 4px 12px rgba(31, 90, 65, 0.06);
+    backdrop-filter: blur(3px);
+  }
+
+  .rp-nav-bar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 0 4px;
+  }
+
+  .rp-status-head {
+    font-size: 12px;
+    color: #4a665c;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .rp-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rp-chip {
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 12px;
+    border: 1px solid var(--rp-border);
+    background: #ffffff;
+    color: var(--rp-text-700);
+  }
+
+  .rp-chip-ok {
+    border-color: #b9dfc8;
+    background: #f0fbf4;
+    color: #266945;
+  }
+
+  .rp-chip-warn {
+    border-color: #edd9a7;
+    background: #fff9ee;
+    color: var(--rp-warn-700);
+  }
+
+  .rp-chip-error {
+    border-color: #eec0c0;
+    background: #fff3f3;
+    color: var(--rp-danger-700);
+  }
+
+  .rp-status-actions {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .rp-btn-soft {
+    border: 1px solid #a5d0b5;
+    border-radius: 12px;
+    padding: 10px 16px;
+    background: #ffffff;
+    color: #1f5a41;
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: 700;
+    transition: all 150ms ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 110px;
+    box-shadow: 0 2px 6px rgba(47, 125, 88, 0.1);
+  }
+
+  .rp-btn-soft:hover {
+    border-color: #7ebc97;
+    background: #f0f7f2;
+    box-shadow: 0 4px 12px rgba(47, 125, 88, 0.15);
+    transform: translateY(-1px);
+  }
+
+  .rp-btn-logout {
+    border-color: #e8c2c2;
+    color: #8a2f2f;
+    background: #fff8f8;
+  }
+
+  .rp-btn-logout:hover {
+    border-color: #d99a9a;
+    background: #fff1f1;
+    box-shadow: 0 4px 12px rgba(179, 68, 68, 0.12);
+  }
+
+  .rp-chat-grid {
+    display: grid;
+    grid-template-columns: 1.75fr 1fr;
+    gap: 16px;
+  }
+
+  .rp-main,
+  .rp-side {
+    border: 1px solid var(--rp-border);
+    border-radius: 16px;
+    background: var(--rp-surface);
+    padding: 14px;
+  }
+
+  .rp-hero {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 10px;
+  }
+
+  .rp-hero img {
+    width: 72px;
+    height: 72px;
+    object-fit: contain;
+  }
+
+  .rp-hero h1 {
+    margin: 0;
+    font-size: 21px;
+    color: var(--rp-text-900);
+  }
+
+  .rp-subtitle {
+    margin: 2px 0 0;
+    color: var(--rp-text-700);
+    font-size: 13px;
+  }
+
+  .rp-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin: 12px 0;
+  }
+
+  .rp-kpi {
+    border: 1px solid var(--rp-border);
+    border-radius: 12px;
+    padding: 10px;
+    background: #ffffff;
+  }
+
+  .rp-kpi strong {
+    display: block;
+    color: var(--rp-text-700);
+    font-size: 12px;
+  }
+
+  .rp-kpi .rp-kpi-value {
+    margin-top: 4px;
+    font-size: 34px;
+    line-height: 1;
+    font-weight: 800;
+    color: var(--rp-green-900);
+  }
+
+  .rp-kpi .rp-kpi-sub {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--rp-text-700);
+  }
+
+  .rp-kpi-warn .rp-kpi-value {
+    color: var(--rp-warn-700);
+  }
+
+  .rp-kpi-error .rp-kpi-value {
+    color: var(--rp-danger-700);
+  }
+
+  .rp-faq {
+    margin-top: 8px;
+  }
+
+  .rp-faq h2,
+  .rp-chat-title,
+  .rp-side h2,
+  .rp-side h3 {
+    margin: 0 0 8px;
+    color: var(--rp-text-900);
+    font-size: 14px;
+    letter-spacing: 0.02em;
+  }
+
+  .rp-faq-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .rp-faq-grid button {
+    text-align: left;
+    border: 1px solid #cae2d3;
+    border-radius: 12px;
+    background: #fcfffd;
+    min-height: 86px;
+    padding: 12px;
+    font-size: 16px;
+    line-height: 1.35;
+    color: #1d4f38;
+    cursor: pointer;
+  }
+
+  .rp-faq-grid button:hover {
+    border-color: #a3d1b3;
+    box-shadow: 0 4px 10px rgba(63, 157, 108, 0.14);
+  }
+
+  .rp-chat-card {
+    margin-top: 12px;
+    border: 1px solid var(--rp-border);
+    border-radius: 14px;
+    background: #ffffff;
+    overflow: hidden;
+  }
+
+  .rp-chat-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--rp-border);
+    background: #f5fbf7;
+  }
+
+  .rp-chat-head strong {
+    color: var(--rp-text-900);
+    display: block;
+    margin-bottom: 2px;
+  }
+
+  .rp-chat-head small {
+    color: var(--rp-text-700);
+  }
+
+  .rp-agent-pill {
+    border: 1px solid #c6e5d2;
+    background: #e8f7ef;
+    color: #206542;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .rp-thread {
+    display: grid;
+    gap: 10px;
+    max-height: 40vh;
+    overflow: auto;
+    padding: 12px;
+    background: #fffefb;
+  }
+
+  .rp-msg {
+    border: 1px solid var(--rp-border);
+    border-radius: 12px;
+    padding: 10px;
+    max-width: 92%;
+  }
+
+  .rp-msg header {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: var(--rp-text-700);
+    gap: 8px;
+  }
+
+  .rp-msg p {
+    margin: 0;
+    color: var(--rp-text-900);
+    line-height: 1.45;
+    font-size: 18px;
+  }
+
+  .rp-msg-user {
+    margin-left: auto;
+    border-left: 4px solid var(--rp-green-700);
+    background: #f4fbf7;
+  }
+
+  .rp-msg-assistant {
+    border-left: 4px solid var(--rp-green-500);
+    background: #ffffff;
+  }
+
+  .rp-chat-form {
+    border-top: 1px solid var(--rp-border);
+    padding: 10px 12px 12px;
+    background: #fdfdf9;
+    display: grid;
+    gap: 8px;
+  }
+
+  .rp-chat-form label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: var(--rp-text-700);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .rp-chat-form textarea {
+    border: 1px solid #cfe1d4;
+    border-radius: 10px;
+    padding: 10px;
+    resize: vertical;
+    min-height: 72px;
+    font-size: 16px;
+    color: var(--rp-text-900);
+    background: #ffffff;
+  }
+
+  .rp-btn {
+    justify-self: start;
+    border: 1px solid #3c9566;
+    border-radius: 10px;
+    padding: 8px 16px;
+    background: linear-gradient(90deg, #2f7d58, #56b781);
+    color: #ffffff;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .rp-side-block {
+    border: 1px solid var(--rp-border);
+    border-radius: 14px;
+    background: #ffffff;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+
+  .rp-side-block h2,
+  .rp-side-block h3 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    color: var(--rp-text-900);
+    font-weight: 700;
+  }
+
+  .rp-side-block a {
+    color: inherit;
+  }
+
+  .rp-side-block p {
+    margin: 0;
+  }
+
+  .rp-alert {
+    border-radius: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--rp-border);
+    margin-bottom: 8px;
+  }
+
+  .rp-alert strong {
+    display: block;
+    font-size: 13px;
+    margin-bottom: 3px;
+  }
+
+  .rp-alert p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--rp-text-700);
+  }
+
+  .rp-alert-error {
+    border-color: #f0caca;
+    background: var(--rp-danger-100);
+  }
+
+  .rp-alert-warn {
+    border-color: #ead9ad;
+    background: var(--rp-warn-100);
+  }
+
+  .rp-alert-ok {
+    border-color: #c8e5d4;
+    background: #edf9f2;
+  }
+
+  .rp-state-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid #edf3ee;
+    font-size: 13px;
+  }
+
+  .rp-state-row:last-child {
+    border-bottom: 0;
+  }
+
+  .rp-state-name {
+    color: var(--rp-text-700);
+  }
+
+  .rp-state-value {
+    font-weight: 700;
+  }
+
+  .rp-state-ok {
+    color: #2b7a53;
+  }
+
+  .rp-state-warn {
+    color: #9a6600;
+  }
+
+  .rp-state-error {
+    color: #b34444;
+  }
+
+  .rp-conv-card-link {
+    text-decoration: none;
+    color: inherit;
+    display: block;
+  }
+
+  .rp-conv-card {
+    border: 1px solid #d8e8de;
+    border-radius: 12px;
+    padding: 11px 12px;
+    margin-bottom: 10px;
+    background: #ffffff;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    transition: all 150ms ease;
+  }
+
+  .rp-conv-card:hover {
+    border-color: #a5d0b5;
+    background: #f8fbf9;
+    box-shadow: 0 2px 8px rgba(47, 125, 88, 0.08);
+  }
+
+  .rp-conv-card-content {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .rp-conv-card h4 {
+    margin: 0 0 4px;
+    color: var(--rp-text-900);
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rp-conv-name-container {
+    position: relative;
+  }
+
+  .rp-conv-name {
+    margin: 0 0 4px;
+    color: var(--rp-text-900);
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: default;
+  }
+
+  .rp-conv-name-edit {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .rp-conv-input {
+    flex: 1;
+    border: 1px solid #7ebc97;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--rp-text-900);
+    background: #f0f7f2;
+    font-family: inherit;
+  }
+
+  .rp-conv-input:focus {
+    outline: 0;
+    border-color: #2f7d58;
+    box-shadow: 0 0 0 2px rgba(47, 125, 88, 0.15);
+  }
+
+  .rp-conv-edit-actions {
+    display: flex;
+    gap: 3px;
+  }
+
+  .rp-conv-save,
+  .rp-conv-cancel {
+    width: 24px;
+    height: 24px;
+    border: 1px solid #cae2d3;
+    background: #f0f7f2;
+    border-radius: 4px;
+    color: #2f7d58;
+    cursor: pointer;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 120ms ease;
+    padding: 0;
+    font-weight: 700;
+  }
+
+  .rp-conv-save:hover {
+    border-color: #7ebc97;
+    background: #e8f7ef;
+    color: #1f5a41;
+  }
+
+  .rp-conv-cancel:hover {
+    border-color: #e8c2c2;
+    background: #fff3f3;
+    color: #b34444;
+  }
+
+  .rp-conv-card small {
+    color: var(--rp-text-700);
+    font-size: 12px;
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rp-conv-actions {
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 150ms ease;
+    flex-shrink: 0;
+  }
+
+  .rp-conv-card:hover .rp-conv-actions {
+    opacity: 1;
+  }
+
+  .rp-conv-btn {
+    width: 28px;
+    height: 28px;
+    border: 1px solid #cae2d3;
+    background: #f0f7f2;
+    border-radius: 6px;
+    color: #2f7d58;
+    cursor: pointer;
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 120ms ease;
+    padding: 0;
+  }
+
+  .rp-conv-btn:hover {
+    border-color: #7ebc97;
+    background: #e8f7ef;
+    color: #1f5a41;
+  }
+
+  .rp-conv-btn.rp-conv-delete:hover {
+    border-color: #e8c2c2;
+    background: #fff3f3;
+    color: #b34444;
+  }
+
+  .rp-conv-card-active {
+    border-color: #7ebc97;
+    box-shadow: 0 0 0 2px rgba(86, 183, 129, 0.2);
+    background: #f6fbf8;
+  }
+
+  .rp-toast-stack {
+    position: fixed;
+    right: 14px;
+    top: 14px;
+    z-index: 9999;
+    display: grid;
+    gap: 8px;
+    max-width: 340px;
+  }
+
+  .rp-toast {
+    border-radius: 10px;
+    padding: 9px 11px;
+    border: 1px solid #d4e6dc;
+    background: #ffffff;
+    color: var(--rp-text-900);
+    box-shadow: 0 8px 18px rgba(31, 90, 65, 0.12);
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .rp-toast-success {
+    border-color: #bde1cb;
+  }
+
+  .rp-toast-warning {
+    border-color: #ead9aa;
+  }
+
+  .rp-toast-error {
+    border-color: #e8c2c2;
+  }
+
+  .rp-toast-close {
+    border: 0;
+    background: transparent;
+    color: #6f837a;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    padding: 0;
+  }
+
+  .rp-toast-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 6px;
+  }
+
+  .rp-toast-btn {
+    border: 1px solid #c6ddce;
+    border-radius: 8px;
+    padding: 4px 8px;
+    background: #ffffff;
+    color: var(--rp-green-900);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .rp-toast-btn:hover {
+    background: #f0f7f2;
+  }
+
+  .rp-toast-btn-danger {
+    border-color: #e8c2c2;
+    color: #b34444;
+  }
+
+  @media (max-width: 1100px) {
+    .rp-chat-grid,
+    .rp-kpi-grid,
+    .rp-faq-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .rp-msg p {
+      font-size: 16px;
+    }
+
+    .rp-status-actions {
+      margin-left: 0;
+      width: 100%;
+      flex-wrap: wrap;
+    }
+  }
+</style>
+{% endblock %}
+
+{% block extrahead %}
+{{ block.super }}
+<link rel="icon" type="image/png" href="{% static 'branding/grupo-rp-noback.png' %}" />
+{% endblock %}
+
+{% block content %}
+<div class="rp-shell">
+  <section class="rp-status-bar" aria-label="Barra de navegación principal">
+    <div class="rp-status-top">
+      <span class="rp-status-head">Estado: {{ resumen_gerencial.fecha_corte|default:"sin corte" }}</span>
+      <div class="rp-chip-row">
+        {% for item in estado_sistema %}
+          <span class="rp-chip {% if item.nivel == 'ok' %}rp-chip-ok{% elif item.nivel == 'error' %}rp-chip-error{% else %}rp-chip-warn{% endif %}">
+            {{ item.nombre }}: {{ item.estado|upper }}{% if item.hora %} {{ item.hora }}{% endif %}
+          </span>
+        {% endfor %}
+        {% if alertas_activas %}
+          <span class="rp-chip {% if alertas_activas.0.nivel == 'error' %}rp-chip-error{% elif alertas_activas.0.nivel == 'warn' %}rp-chip-warn{% else %}rp-chip-ok{% endif %}">
+            Alerta: {{ alertas_activas.0.titulo }}
+          </span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="rp-nav-bar">
+      <a class="rp-btn-soft" href="{% url 'admin:index' %}">Inicio</a>
+      <a class="rp-btn-soft" href="{% url 'admin:reporteria_snapbancos_changelist' %}">Bancos</a>
+      <a class="rp-btn-soft" href="{% url 'admin:reporteria_logenvio_changelist' %}">Envíos</a>
+      <a class="rp-btn-soft rp-btn-logout" href="{% url 'admin:logout' %}">Cerrar sesión</a>
+    </div>
+  </section>
+
+  <div class="rp-chat-grid">
+    <section class="rp-main">
+      <header class="rp-hero">
+        <img src="{% static 'branding/grupo-rp-noback.png' %}" alt="Grupo RP" />
+        <div>
+          <h1>Asistente IA - {{ nombre_operador }}</h1>
+          <p class="rp-subtitle">Consulta bancos, cartera, ventas y estados del sistema en lenguaje natural.</p>
+        </div>
+      </header>
+
+      <div class="rp-kpi-grid">
+        <article class="rp-kpi">
+          <strong>Ingresos ayer</strong>
+          <div class="rp-kpi-value">{{ resumen_gerencial.ingresos_fmt|default:'$0' }}</div>
+          <div class="rp-kpi-sub">Transacciones: {{ resumen_gerencial.total_transacciones|default:0 }}</div>
+        </article>
+        <article class="rp-kpi {% if resumen_gerencial.total_no_identificados|default:0 > 0 %}rp-kpi-warn{% endif %}">
+          <strong>Identificado / sin cliente</strong>
+          <div class="rp-kpi-value">{{ resumen_gerencial.identificados_fmt|default:'$0' }} / {{ resumen_gerencial.no_identificados_fmt|default:'$0' }}</div>
+          <div class="rp-kpi-sub">Revisión de no identificados recomendada antes de las 9 AM.</div>
+        </article>
+        <article class="rp-kpi {% if resumen_gerencial.bancos_con_diferencia|default:0 > 0 %}rp-kpi-error{% endif %}">
+          <strong>Diferencias de cuadre</strong>
+          <div class="rp-kpi-value">{{ resumen_gerencial.bancos_con_diferencia|default:0 }} banco{{ resumen_gerencial.bancos_con_diferencia|pluralize }}</div>
+          <div class="rp-kpi-sub">{% if resumen_gerencial.bancos_con_diferencia|default:0 > 0 %}Requiere atención inmediata.{% else %}Sin diferencias reportadas.{% endif %}</div>
+        </article>
+      </div>
+
+      <section class="rp-faq" aria-label="Preguntas frecuentes">
+        <h2>Sugerencias - Refresh para variar</h2>
+        <div class="rp-faq-grid">
+          {% for prompt in prompts_sugeridos %}
+            <button type="button" onclick="document.getElementById('pregunta').value='{{ prompt|escapejs }}'; document.getElementById('pregunta').dispatchEvent(new Event('input')); document.getElementById('pregunta').focus();">{{ prompt }}</button>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="rp-chat-card">
+        <div class="rp-chat-head">
+          <div>
+            <strong>Asistente IA - {{ nombre_operador }}</strong>
+            <small>Conversación activa: {{ conversacion_activa.usuario_id }} - {{ conversacion_activa.canal }}</small>
+          </div>
+        </div>
+
+        <div class="rp-thread" id="historial">
+          {% if es_conversacion_nueva %}
+            <article class="rp-msg rp-msg-assistant">
+              <header>
+                <strong>Asistente</strong>
+                <span>Inicio de conversación</span>
+              </header>
+              <p>{{ saludo_inicial }}</p>
+            </article>
+          {% else %}
+            {% for msg in mensajes_chat %}
+              <article class="rp-msg {% if msg.rol == 'assistant' %}rp-msg-assistant{% else %}rp-msg-user{% endif %}">
+                <header>
+                  <strong>{% if msg.rol == 'assistant' %}Asistente{% else %}Usted{% endif %}</strong>
+                  <span>{{ msg.created_at }}</span>
+                </header>
+                <p>{{ msg.contenido|linebreaksbr }}</p>
+              </article>
+            {% endfor %}
+          {% endif %}
+        </div>
+
+        <form method="post" class="rp-chat-form" id="consulta">
+          {% csrf_token %}
+          <label for="pregunta">
+            Escriba su pregunta
+            <small id="rpCounter">0 caracteres</small>
+          </label>
+          <textarea id="pregunta" name="pregunta" rows="3" placeholder="{{ placeholder_dinamico }}"></textarea>
+          <button type="submit" class="rp-btn">Enviar consulta</button>
+        </form>
+      </section>
+    </section>
+
+    <aside class="rp-side">
+      <section class="rp-side-block">
+        <h2>Alertas activas</h2>
+        {% for alerta in alertas_activas %}
+          <article class="rp-alert {% if alerta.nivel == 'error' %}rp-alert-error{% elif alerta.nivel == 'warn' %}rp-alert-warn{% else %}rp-alert-ok{% endif %}">
+            <strong>{{ alerta.titulo }}</strong>
+            <p>{{ alerta.descripcion }}</p>
+          </article>
+        {% endfor %}
+      </section>
+
+      <section class="rp-side-block">
+        <h3>Estado del sistema</h3>
+        {% for item in estado_sistema %}
+          <div class="rp-state-row">
+            <span class="rp-state-name">{{ item.nombre }}</span>
+            <span class="rp-state-value {% if item.nivel == 'ok' %}rp-state-ok{% elif item.nivel == 'error' %}rp-state-error{% else %}rp-state-warn{% endif %}">
+              {{ item.estado }}{% if item.hora %} - {{ item.hora }}{% endif %}
+            </span>
+          </div>
+        {% endfor %}
+      </section>
+
+      <section class="rp-side-block">
+        <h3>Conversaciones</h3>
+        <a class="rp-btn-soft" href="?">Nueva conversación</a>
+        <div style="margin-top: 12px;">
+          {% for conv in conversaciones %}
+            <div class="rp-conv-card {% if conv.id|stringformat:'s' == conversacion_activa_id %}rp-conv-card-active{% endif %}" data-conv-id="{{ conv.id }}">
+              <div class="rp-conv-card-link" style="flex: 1; cursor: pointer;" onclick="if(event.target.tagName !== 'INPUT') document.location='?conv={{ conv.id }}'">
+                <div class="rp-conv-card-content" onclick="event.stopPropagation()">
+                  <div class="rp-conv-name-container">
+                    <h4 class="rp-conv-name" title="{{ conv.nombre|default:conv.usuario_id }}" data-conv-id="{{ conv.id }}" data-original-name="{{ conv.nombre|default:conv.usuario_id }}">{{ conv.nombre|default:conv.usuario_id }}</h4>
+                    <div class="rp-conv-name-edit" style="display: none;">
+                      <input type="text" class="rp-conv-input" value="{{ conv.nombre|default:conv.usuario_id }}" />
+                      <div class="rp-conv-edit-actions">
+                        <button type="button" class="rp-conv-save" title="Guardar">✓</button>
+                        <button type="button" class="rp-conv-cancel" title="Cancelar">✕</button>
+                      </div>
+                    </div>
+                  </div>
+                  <small>{{ conv.created_at|date:"d/m/Y H:i" }}</small>
+                </div>
+              </div>
+              <div class="rp-conv-actions">
+                <button type="button" class="rp-conv-btn rp-conv-edit-btn" data-conv-id="{{ conv.id }}" title="Renombrar">
+                  ✎
+                </button>
+                <button type="button" class="rp-conv-btn rp-conv-delete" onclick="eliminarConversacion(event, '{{ conv.id }}')" title="Eliminar">
+                  ✕
+                </button>
+              </div>
+            </div>
+          {% empty %}
+            <p style="color: var(--rp-text-700); font-size: 13px;">No hay conversaciones registradas.</p>
+          {% endfor %}
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<div class="rp-toast-stack" id="rpToastStack" aria-live="polite" aria-atomic="true">
+  {% for message in messages %}
+    <div class="rp-toast {% if message.tags == 'success' %}rp-toast-success{% elif message.tags == 'warning' %}rp-toast-warning{% elif message.tags == 'error' %}rp-toast-error{% endif %}" role="status">
+      <span>{{ message }}</span>
+      <button type="button" class="rp-toast-close" aria-label="Cerrar">x</button>
+    </div>
+  {% endfor %}
+</div>
+
+<script>
+  (function() {
+    const stack = document.getElementById('rpToastStack');
+    const pregunta = document.getElementById('pregunta');
+    const counter = document.getElementById('rpCounter');
+
+    if (pregunta && counter) {
+      const syncCounter = () => {
+        counter.textContent = `${pregunta.value.length} caracteres`;
+      };
+      pregunta.addEventListener('input', syncCounter);
+      syncCounter();
+    }
+
+    if (!stack) return;
+
+    if (!stack.children.length) {
+      const info = document.createElement('div');
+      info.className = 'rp-toast';
+      info.setAttribute('role', 'status');
+      info.innerHTML = '<span>Vista lista. Revise alertas y KPIs arriba antes de consultar al asistente.</span><button type="button" class="rp-toast-close" aria-label="Cerrar">x</button>';
+      stack.appendChild(info);
+    }
+
+    const closeToast = (toast) => {
+      const btn = toast.querySelector('.rp-toast-close');
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 180ms ease';
+        setTimeout(() => toast.remove(), 220);
+      });
+    };
+
+    const showToast = (text, tone = '') => {
+      const toast = document.createElement('div');
+      toast.className = `rp-toast ${tone ? `rp-toast-${tone}` : ''}`.trim();
+      toast.setAttribute('role', 'status');
+      toast.innerHTML = `<span>${text}</span><button type="button" class="rp-toast-close" aria-label="Cerrar">x</button>`;
+      stack.appendChild(toast);
+      closeToast(toast);
+      setTimeout(() => {
+        if (!toast.isConnected) return;
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 220ms ease';
+        setTimeout(() => toast.remove(), 250);
+      }, 3200);
+    };
+
+    const confirmToast = (text, onConfirm) => {
+      const toast = document.createElement('div');
+      toast.className = 'rp-toast rp-toast-warning';
+      toast.setAttribute('role', 'alert');
+      toast.innerHTML = `<span>${text}</span><div class="rp-toast-actions"><button type="button" class="rp-toast-btn">Cancelar</button><button type="button" class="rp-toast-btn rp-toast-btn-danger">Eliminar</button></div><button type="button" class="rp-toast-close" aria-label="Cerrar">x</button>`;
+      stack.appendChild(toast);
+
+      const [cancelBtn, confirmBtn] = toast.querySelectorAll('.rp-toast-actions .rp-toast-btn');
+      cancelBtn.addEventListener('click', () => toast.remove());
+      confirmBtn.addEventListener('click', () => {
+        toast.remove();
+        onConfirm();
+      });
+      closeToast(toast);
+    };
+
+    window.rpShowToast = showToast;
+    window.rpConfirmToast = confirmToast;
+
+    [...stack.children].forEach(closeToast);
+
+    setTimeout(() => {
+      [...stack.children].forEach((toast) => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 220ms ease';
+        setTimeout(() => toast.remove(), 250);
+      });
+    }, 3600);
+
+    // Edición inline de nombres
+    document.querySelectorAll('.rp-conv-edit-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-conv-id');
+        const container = btn.closest('.rp-conv-card').querySelector('.rp-conv-name-container');
+        const nameDisplay = container.querySelector('.rp-conv-name');
+        const nameEdit = container.querySelector('.rp-conv-name-edit');
+        const input = nameEdit.querySelector('.rp-conv-input');
+
+        nameDisplay.style.display = 'none';
+        nameEdit.style.display = 'flex';
+        input.focus();
+        input.select();
+
+        const guardar = () => {
+          const nuevoNombre = (input.value || '').trim();
+          if (!nuevoNombre) {
+            showToast('El nombre no puede estar vacío', 'warning');
+            input.focus();
+            return;
+          }
+          
+          fetch(`/admin/agente/conversacion/${convId}/rename/`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]')?.value || ''
+            },
+            body: JSON.stringify({ nombre: nuevoNombre })
+          })
+          .then(async (r) => {
+            const payload = await r.json().catch(() => ({}));
+            if (!r.ok) {
+              return { success: false, error: payload.error || 'No se pudo renombrar' };
+            }
+            return payload;
+          })
+          .then(data => {
+            if (data.success) {
+              nameDisplay.textContent = nuevoNombre;
+              nameDisplay.title = nuevoNombre;
+              nameDisplay.style.display = 'block';
+              nameEdit.style.display = 'none';
+              showToast('Nombre actualizado', 'success');
+            } else {
+              showToast(data.error || 'No se pudo renombrar', 'error');
+              input.focus();
+            }
+          })
+          .catch(err => {
+            showToast(err.message || 'Error al renombrar', 'error');
+            input.focus();
+          });
+        };
+
+        const cancelar = () => {
+          nameDisplay.style.display = 'block';
+          nameEdit.style.display = 'none';
+        };
+
+        const saveBtn = nameEdit.querySelector('.rp-conv-save');
+        const cancelBtn = nameEdit.querySelector('.rp-conv-cancel');
+
+        saveBtn.onclick = (e) => {
+          e.stopPropagation();
+          guardar();
+        };
+        
+        cancelBtn.onclick = (e) => {
+          e.stopPropagation();
+          cancelar();
+        };
+
+        input.onkeydown = (e) => {
+          if (e.key === 'Enter') guardar();
+          if (e.key === 'Escape') cancelar();
+        };
+      });
+    });
+  })();
+
+  function eliminarConversacion(evt, convId) {
+    if (evt) evt.stopPropagation();
+
+    if (!window.rpConfirmToast || !window.rpShowToast) return;
+
+    window.rpConfirmToast('¿Eliminar esta conversación?', () => {
+      fetch(`/admin/agente/conversacion/${convId}/delete/`, {
+        method: 'POST',
+        headers: {
+          'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]')?.value || ''
+        }
+      })
+      .then(async (r) => {
+        const payload = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          return { success: false, error: payload.error || 'No se pudo eliminar' };
+        }
+        return payload;
+      })
+      .then(data => {
+        if (data.success) {
+          window.rpShowToast('Conversación eliminada', 'success');
+          setTimeout(() => {
+            location.href = '?';
+          }, 450);
+        } else {
+          window.rpShowToast(data.error || 'No se pudo eliminar', 'error');
+        }
+      })
+      .catch(err => window.rpShowToast(err.message || 'Error al eliminar', 'error'));
+    });
+  }
+</script>
+{% endblock %}

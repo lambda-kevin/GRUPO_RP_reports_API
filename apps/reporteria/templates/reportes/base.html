@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { font-family: sans-serif; color: #172b4d; }
+      h1 { color: #0f766e; }
+      .rp-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+      .rp-logo { height: 42px; }
+      .rp-meta { font-size: 11px; color: #475569; text-align: right; }
+      table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+      th, td { border: 1px solid #cbd5e1; padding: 6px; font-size: 12px; }
+      th { background: #f1f5f9; text-align: left; }
+    </style>
+  </head>
+  <body>
+    <div class="rp-header">
+      {% if logo_url %}
+        <img class="rp-logo" src="{{ logo_url }}" alt="RP Dental" />
+      {% endif %}
+      <div class="rp-meta">
+        <div><strong>{{ empresa|default:"RP Dental S.A.S." }}</strong></div>
+        <div>Generado: {{ generado_at|date:"d/m/Y H:i" }}</div>
+      </div>
+    </div>
+    {% block content %}{% endblock %}
+  </body>
+</html>

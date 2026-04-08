@@ -1,0 +1,391 @@
+{% extends "admin/base_site.html" %}
+{% load static humanize %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  :root {
+    --rp-bg: #f3f4f6;
+    --rp-surface: #ffffff;
+    --rp-border: #e5e7eb;
+    --rp-text-title: #111827;
+    --rp-text-muted: #6b7280;
+    --rp-primary: #10b981;
+    --rp-warning: #f59e0b;
+    --rp-danger: #ef4444;
+    --rp-danger-bg: #fef2f2;
+    --rp-danger-border: #fecaca;
+    --rp-danger-text: #b91c1c;
+  }
+
+  html.dark, html[data-theme="dark"] {
+    --rp-bg: #0f172a;
+    --rp-surface: #1f2937;
+    --rp-border: #374151;
+    --rp-text-title: #f9fafb;
+    --rp-text-muted: #9ca3af;
+    --rp-danger-bg: rgba(239, 68, 68, 0.1);
+    --rp-danger-border: rgba(239, 68, 68, 0.3);
+    --rp-danger-text: #fca5a5;
+  }
+
+  /* Admin wrapper */
+  .rp-dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+    padding-bottom: 40px;
+    font-family: inherit;
+    color: var(--rp-text-muted);
+  }
+
+  .rp-header {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+  .rp-header img {
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+  }
+  .rp-header h1 {
+    margin: 0;
+    font-size: 26px;
+    color: var(--rp-text-title);
+    font-weight: 700;
+  }
+  .rp-header p {
+    margin: 4px 0 0;
+    color: var(--rp-text-muted);
+    font-size: 15px;
+  }
+
+  .rp-section-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--rp-text-title);
+    margin: 0 0 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rp-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+  .rp-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .rp-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .rp-grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; }
+
+  .rp-card {
+    background: var(--rp-surface);
+    border: 1px solid var(--rp-border);
+    border-radius: 12px;
+    padding: 24px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+  }
+
+  .rp-card-interactive {
+    background: var(--rp-surface);
+    border: 1px solid var(--rp-border);
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+    text-decoration: none;
+    transition: transform 0.2s, box-shadow 0.2s;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rp-card-interactive:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+    border-color: var(--rp-primary);
+  }
+
+  .rp-card-tag {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--rp-text-muted);
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.22);
+    border-radius: 999px;
+    padding: 4px 10px;
+  }
+
+  .rp-kpi-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: var(--rp-text-muted);
+    letter-spacing: 0.05em;
+    margin-bottom: 12px;
+  }
+  .rp-kpi-value {
+    font-size: 32px;
+    font-weight: 800;
+    color: var(--rp-text-title);
+    line-height: 1;
+    margin-bottom: 6px;
+  }
+  .rp-kpi-value.green { color: var(--rp-primary); }
+  .rp-kpi-value.red { color: var(--rp-danger); }
+  .rp-kpi-value.yellow { color: var(--rp-warning); }
+  .rp-kpi-sub {
+    font-size: 13px;
+    color: var(--rp-text-muted);
+  }
+
+  .rp-list { list-style: none; padding: 0; margin: 0; }
+  .rp-list li {
+    display: flex;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--rp-border);
+    color: var(--rp-text-title);
+    font-size: 14px;
+    transition: background 0.15s;
+  }
+  .rp-list li:hover { background: rgba(0,0,0,0.02); }
+  html.dark .rp-list li:hover { background: rgba(255,255,255,0.02); }
+  .rp-list li:last-child {
+    border-bottom: none;
+  }
+
+  .rp-alert {
+    background: var(--rp-danger-bg);
+    border: 1px solid var(--rp-danger-border);
+    color: var(--rp-danger-text);
+    padding: 16px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .rp-badges-container {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--rp-surface);
+    border: 1px solid var(--rp-border);
+    padding: 10px 16px;
+    border-radius: 8px;
+  }
+  .rp-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  .rp-badge.ok { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+  .rp-badge.warn { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+  .rp-badge.error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+
+  html.dark .rp-badge.ok { background: rgba(16, 185, 129, 0.1); color: #34d399; border-color: rgba(16, 185, 129, 0.2); }
+  html.dark .rp-badge.warn { background: rgba(245, 158, 11, 0.1); color: #fbbf24; border-color: rgba(245, 158, 11, 0.2); }
+  html.dark .rp-badge.error { background: rgba(239, 68, 68, 0.1); color: #f87171; border-color: rgba(239, 68, 68, 0.2); }
+
+  @media (max-width: 1024px) {
+    .rp-grid-4 { grid-template-columns: repeat(2, 1fr); }
+    .rp-grid-5 { grid-template-columns: repeat(2, 1fr); }
+    .rp-grid-3 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    .rp-grid-4, .rp-grid-5, .rp-grid-2 { grid-template-columns: 1fr; }
+  }
+</style>
+{% endblock %}
+
+{% block extrahead %}
+{{ block.super }}
+<link rel="icon" type="image/png" href="{% static 'branding/grupo-rp-noback.png' %}" />
+{% endblock %}
+
+{% block content %}
+<div class="rp-dashboard">
+  <!-- Header / Status -->
+  <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;">
+    <div class="rp-header">
+      <img src="{% static 'branding/grupo-rp-noback.png' %}" alt="Logo" />
+      <div>
+        <h1>Panel Consolidado Grupo RP</h1>
+        <p>Inteligencia de Negocio y Operación Diaria</p>
+      </div>
+    </div>
+    
+    <div class="rp-badges-container">
+      <span style="font-size: 11px; font-weight: 600; color: var(--rp-text-muted); text-transform: uppercase;">Estado ETL</span>
+      {% for estado in dashboard.estado_sistema %}
+        <span class="rp-badge {% if estado.nivel == 'error' %}error{% elif estado.nivel == 'warn' %}warn{% else %}ok{% endif %}">
+          {{ estado.nombre }} {{ estado.estado|upper }} {{ estado.hora }}
+        </span>
+      {% endfor %}
+    </div>
+  </div>
+
+  <hr style="border: 0; border-top: 1px solid var(--rp-border);" />
+
+  <!-- TABLERO 1: PULSO DEL DIA -->
+  <section>
+    <div class="rp-section-title">
+      <svg style="width: 20px; height: 20px; color: var(--rp-primary);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+      Pulso del Día (Caja Gral)
+      <span style="font-size: 12px; font-weight: 500; color: var(--rp-text-muted); margin-left: auto;">Corte: {{ dashboard.fecha_corte|default:"N/A" }}</span>
+    </div>
+
+    <div class="rp-grid-2">
+      <div class="rp-card">
+        <div class="rp-kpi-title">Ingresos Consolidados</div>
+        <div class="rp-kpi-value">{{ dashboard.ingresos_fmt }}</div>
+        <div class="rp-kpi-sub">{{ dashboard.transacciones }} transacciones procesadas</div>
+      </div>
+      <div class="rp-card">
+        <div class="rp-kpi-title">Dinero Identificado</div>
+        <div class="rp-kpi-value {% if dashboard.identificados_pct < 80 %}yellow{% else %}green{% endif %}">{{ dashboard.identificados_pct }}%</div>
+        <div class="rp-kpi-sub">{{ dashboard.identificados_fmt }} del total recolectado</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TABLERO 2: CARTERA -->
+  <section>
+    <div class="rp-section-title">
+      <svg style="width: 20px; height: 20px; color: var(--rp-primary);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"></path></svg>
+      El Dinero en la Calle (Cartera)
+      <span style="font-size: 12px; font-weight: 500; color: var(--rp-text-muted); margin-left: auto;">Corte: {{ dashboard.fecha_cartera|default:"N/A" }}</span>
+    </div>
+
+    <div class="rp-grid-3">
+      <div class="rp-card" style="grid-column: span 2;">
+        <div class="rp-kpi-title" style="margin-bottom: 24px;">Estado de Deuda</div>
+        
+        <div style="display: flex; height: 32px; border-radius: 8px; overflow: hidden; margin-bottom: 24px;">
+           <div style="background: var(--rp-primary); width: {{ dashboard.cartera_pct_frescas }}%; min-width: 60px; display: flex; align-items: center; justify-content: center; color: white; font-size: 12px; font-weight: bold;">Fresca / Vigente</div>
+           <div style="background: var(--rp-warning); width: {{ dashboard.cartera_pct_atencion }}%; min-width: 50px; display: flex; align-items: center; justify-content: center; color: white; font-size: 12px; font-weight: bold;">En Atención</div>
+           <div style="background: var(--rp-danger); flex: 1; display: flex; align-items: center; justify-content: center; color: white; font-size: 12px; font-weight: bold;">Crítica</div>
+        </div>
+        
+        <div class="rp-grid-3">
+           <div style="text-align: center; border: 1px solid var(--rp-border); padding: 12px; border-radius: 8px;">
+              <div style="color: var(--rp-primary); font-size: 13px; font-weight: 700; margin-bottom: 4px;">0 a 30 días</div>
+              <div style="font-weight: 800; color: var(--rp-text-title); font-size: 20px;">{{ dashboard.cartera_frescas }}</div>
+           </div>
+           <div style="text-align: center; border: 1px solid var(--rp-border); padding: 12px; border-radius: 8px;">
+              <div style="color: var(--rp-warning); font-size: 13px; font-weight: 700; margin-bottom: 4px;">31 a 60 días</div>
+              <div style="font-weight: 800; color: var(--rp-text-title); font-size: 20px;">{{ dashboard.cartera_atencion }}</div>
+           </div>
+           <div style="text-align: center; border: 1px solid var(--rp-border); padding: 12px; border-radius: 8px;">
+              <div style="color: var(--rp-danger); font-size: 13px; font-weight: 700; margin-bottom: 4px;">Cobro crítico (>60)</div>
+              <div style="font-weight: 800; color: var(--rp-text-title); font-size: 20px;">{{ dashboard.cartera_riesgo }}</div>
+           </div>
+        </div>
+      </div>
+      
+      <div class="rp-card" style="padding: 0; overflow: hidden; display: flex; flex-direction: column;">
+        <div style="padding: 16px 20px; border-bottom: 1px solid var(--rp-border);">
+           <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: var(--rp-text-title);">Deudores Principales</h3>
+        </div>
+        <ul class="rp-list" style="overflow-y: auto; flex: 1;">
+          {% for cx in dashboard.cartera_criticos %}
+          <li>
+            <span style="font-weight: 500; color: var(--rp-text-muted); max-width: 65%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ cx.cliente_nombre|title }}</span>
+            <span style="font-weight: 800; color: var(--rp-danger);">${{ cx.total_deuda|floatformat:"0"|intcomma }}</span>
+          </li>
+          {% empty %}
+          <li style="justify-content: center; padding: 24px 0; color: var(--rp-text-muted);">Sin cartera millonaria crítica.</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- TABLERO 3: OPERACION Y ALERTAS -->
+  <div class="rp-grid-2">
+      <section>
+        <div class="rp-section-title" style="color: var(--rp-danger);">
+          <svg style="width: 20px; height: 20px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+          Alertas de Alto Nivel
+        </div>
+        <div class="rp-card" style="border-color: var(--rp-danger-border); min-height: 140px; display: flex; flex-direction: column; gap: 12px; padding: 20px;">
+          {% for alerta in dashboard.alertas %}
+             <div class="rp-alert">
+                <svg style="width: 20px; height: 20px; flex-shrink: 0;" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd"></path></svg>
+                {{ alerta }}
+             </div>
+          {% empty %}
+             <div style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--rp-primary);">
+                <svg style="width: 40px; height: 40px; opacity: 0.5; margin-bottom: 8px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                <div style="font-weight: 700;">Cero excepciones operativas detectadas.</div>
+             </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section>
+        <div class="rp-section-title">
+          <svg style="width: 20px; height: 20px; color: var(--rp-primary);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"></path></svg>
+          Operación Comercial
+        </div>
+        <div class="rp-card" style="min-height: 140px; display: flex; align-items: center; gap: 24px; padding: 20px;">
+           <div style="flex-shrink: 0; background: rgba(245, 158, 11, 0.1); padding: 16px; border-radius: 50%; color: var(--rp-warning);">
+             <svg style="width: 32px; height: 32px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+           </div>
+           <div>
+              <div class="rp-kpi-title" style="margin-bottom: 4px;">Lo No Facturado</div>
+              <div style="font-size: 36px; font-weight: 900; color: var(--rp-text-title); line-height: 1;">{{ dashboard.operacion_limbo }} <span style="font-size: 16px; font-weight: 600; color: var(--rp-text-muted);">procedimientos</span></div>
+              <p style="font-size: 14px; font-weight: 500; color: var(--rp-text-muted); margin: 8px 0 0;">Cirugías pasadas atrapadas en un limbo (sin factura, sin cierre).</p>
+           </div>
+        </div>
+      </section>
+  </div>
+
+  <hr style="border: 0; border-top: 1px solid var(--rp-border);" />
+
+  <!-- MÓDULOS -->
+  <div class="rp-section-title" style="margin-bottom: 0;">Pantallas Operativas</div>
+  <div class="rp-grid-4">
+    <a href="{% url 'admin-panel-bancos' %}" class="rp-card-interactive">
+      <span class="rp-card-tag">Dashboard</span>
+      <h3 style="margin:0; color: var(--rp-text-title); font-size: 15px; font-weight: 700;">📊 Ventas vs Recaudo</h3>
+      <p style="margin:0; color: var(--rp-text-muted); font-size: 13px;">Dashboard interactivo de bancos.</p>
+    </a>
+    <a href="{% url 'admin:reporteria_snapbancos_changelist' %}" class="rp-card-interactive">
+      <span class="rp-card-tag">Reportería</span>
+      <h3 style="margin:0; color: var(--rp-text-title); font-size: 15px; font-weight: 700;">Detalle de Bancos</h3>
+      <p style="margin:0; color: var(--rp-text-muted); font-size: 13px;">Tabla de conciliación.</p>
+    </a>
+    <a href="{% url 'admin:reporteria_snapcartera_changelist' %}" class="rp-card-interactive">
+      <span class="rp-card-tag">Reportería</span>
+      <h3 style="margin:0; color: var(--rp-text-title); font-size: 15px; font-weight: 700;">Reporte de cartera</h3>
+      <p style="margin:0; color: var(--rp-text-muted); font-size: 13px;">Vencimientos y deuda por cliente.</p>
+    </a>
+    <a href="{% url 'admin:reporteria_logenvio_changelist' %}" class="rp-card-interactive">
+      <span class="rp-card-tag">Reportería</span>
+      <h3 style="margin:0; color: var(--rp-text-title); font-size: 15px; font-weight: 700;">Estado de Envíos</h3>
+      <p style="margin:0; color: var(--rp-text-muted); font-size: 13px;">Monitoreo de reportes.</p>
+    </a>
+    <a href="{% url 'admin:reporteria_metasincronizacion_changelist' %}" class="rp-card-interactive">
+      <span class="rp-card-tag">Reportería</span>
+      <h3 style="margin:0; color: var(--rp-text-title); font-size: 15px; font-weight: 700;">Estado de sincronización</h3>
+      <p style="margin:0; color: var(--rp-text-muted); font-size: 13px;">Salud de pipelines ETL.</p>
+    </a>
+  </div>
+
+  <div class="rp-section-title" style="margin-bottom: 0;">Asistente IA</div>
+  <div class="rp-grid-2">
+    <a href="{% url 'agente-chat-admin' %}" class="rp-card-interactive">
+      <span class="rp-card-tag">Agente IA</span>
+      <h3 style="margin:0; color: var(--rp-text-title); font-size: 15px; font-weight: 700;">Chat con asistente</h3>
+      <p style="margin:0; color: var(--rp-text-muted); font-size: 13px;">Consulta rápida de estado y métricas.</p>
+    </a>
+  </div>
+
+</div>
+{% endblock %}

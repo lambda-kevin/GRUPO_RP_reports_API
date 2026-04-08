@@ -1,0 +1,145 @@
+x-app-common: &app-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: rp_dental_backend:latest
+  env_file: .env
+  environment:
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/0
+  restart: unless-stopped
+  networks:
+    - hub_net
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  volumes:
+    - media_data:/app/media
+    - static_data:/app/staticfiles
+
+services:
+  web:
+    <<: *app-common
+    command: >
+      sh -c "python manage.py collectstatic --noinput &&
+      gunicorn config.wsgi:application
+      --bind 0.0.0.0:8000
+      --workers=${GUNICORN_WORKERS:-3}
+      --timeout=${GUNICORN_TIMEOUT:-120}
+      --access-logfile - --error-logfile -"
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    mem_limit: 768m
+    mem_reservation: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1',8000)); s.close()\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  celery_worker_default:
+    <<: *app-common
+    command: >
+      celery -A config worker
+      -Q default
+      -n worker_default@%h
+      -c ${CELERY_DEFAULT_CONCURRENCY:-2}
+      --loglevel=info
+      --without-gossip --without-mingle --without-heartbeat
+    mem_limit: 768m
+    mem_reservation: 384m
+
+  celery_worker_etl:
+    <<: *app-common
+    command: >
+      celery -A config worker
+      -Q etl
+      -n worker_etl@%h
+      -c ${CELERY_ETL_CONCURRENCY:-2}
+      --loglevel=info
+      --without-gossip --without-mingle --without-heartbeat
+    mem_limit: 1536m
+    mem_reservation: 768m
+
+  celery_worker_notificaciones:
+    <<: *app-common
+    command: >
+      celery -A config worker
+      -Q notificaciones
+      -n worker_notificaciones@%h
+      -c ${CELERY_NOTIF_CONCURRENCY:-1}
+      --loglevel=info
+      --without-gossip --without-mingle --without-heartbeat
+    mem_limit: 512m
+    mem_reservation: 256m
+
+  celery_beat:
+    <<: *app-common
+    command: celery -A config beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    mem_limit: 384m
+    mem_reservation: 192m
+
+  postgres:
+    image: postgres:16-alpine
+    env_file: .env
+    restart: unless-stopped
+    networks:
+      - hub_net
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 1024m
+    mem_reservation: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly no --save "" --maxmemory 256mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    networks:
+      - hub_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 384m
+    mem_reservation: 128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  postgres_data:
+  media_data:
+  static_data:
+
+networks:
+  hub_net:
+    external: ${DOCKER_USE_EXTERNAL_NETWORK:-true}
+    name: ${DOCKER_EXTERNAL_NETWORK:-hub_net}

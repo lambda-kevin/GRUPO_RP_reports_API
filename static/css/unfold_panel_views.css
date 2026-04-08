@@ -1,0 +1,105 @@
+.uv-wrap {
+  display: grid;
+  gap: 20px;
+}
+
+.uv-title h1 {
+  margin: 0;
+  font-size: 28px;
+  color: #0f172a;
+}
+
+.uv-title p {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 15px;
+}
+
+.uv-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.uv-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.uv-metric-label {
+  font-size: 12px;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+
+.uv-metric-value {
+  margin-top: 8px;
+  font-size: 28px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.uv-metric-sub {
+  margin-top: 6px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.uv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.uv-table th {
+  text-align: left;
+  background: #f8fafc;
+  color: #64748b;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.uv-table td {
+  color: #0f172a;
+  padding: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.uv-table td:last-child,
+.uv-table th:last-child {
+  text-align: right;
+}
+
+.uv-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.uv-badge.ok {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.uv-badge.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.uv-badge.err {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+@media (max-width: 1024px) {
+  .uv-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}

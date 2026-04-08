@@ -1,0 +1,151 @@
+{% extends "reportes/base.html" %}
+{% block content %}
+<style>
+  /* ── KPI cards ── */
+  .kpi-grid { display: flex; gap: 10px; margin-bottom: 18px; }
+  .kpi-card { flex: 1; border-radius: 5px; padding: 10px 14px; }
+  .kpi-card.total      { background: #EFF6FF; border-left: 4px solid #3B82F6; }
+  .kpi-card.id-ok      { background: #F0FDF4; border-left: 4px solid #22C55E; }
+  .kpi-card.id-nok     { background: #FFF7ED; border-left: 4px solid #F97316; }
+  .kpi-card.alerta     { background: #FEF2F2; border-left: 4px solid #EF4444; }
+  .kpi-label { font-size: 9px; color: #64748B; text-transform: uppercase; letter-spacing: 0.5px; }
+  .kpi-value { font-size: 17px; font-weight: bold; color: #172b4d; margin-top: 3px; }
+  .kpi-sub   { font-size: 9px; color: #64748B; margin-top: 2px; }
+
+  /* ── Sección títulos ── */
+  .section-title {
+    font-size: 12px; font-weight: bold; color: #0f766e;
+    border-bottom: 2px solid #0f766e; padding-bottom: 3px; margin: 14px 0 6px 0;
+  }
+
+  /* ── Tabla principal ── */
+  .main-table th, .main-table td { font-size: 11px; padding: 5px 8px; }
+  .main-table td { text-align: right; }
+  .main-table td.left { text-align: left; }
+  .totals-row { background: #CBD5E1 !important; font-weight: bold; }
+
+  /* ── Bandas de estado ── */
+  .row-alerta { background-color: #FEE2E2; }
+
+  /* ── Clientes identificados ── */
+  .detalle-table th, .detalle-table td { font-size: 10px; padding: 4px 8px; }
+  .detalle-table td { text-align: right; }
+  .detalle-table td.left { text-align: left; }
+
+  /* ── Badge cuadre ── */
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 9px; font-weight: bold; }
+  .b-ok    { background: #22C55E; color: white; }
+  .b-error { background: #EF4444; color: white; }
+</style>
+
+<h1 style="font-size: 17px; margin: 0 0 4px 0;">Reporte Diario de Bancos</h1>
+<div style="display:flex; align-items:center; gap:12px; margin-bottom: 10px;">
+  <span style="background:#0f766e; color:white; padding:3px 10px; border-radius:4px; font-size:11px; font-weight:bold;">
+    {{ periodo_texto }}
+  </span>
+  <span style="font-size:10px; color:#64748B;">
+    Última sincronización: {{ ultima_sincronizacion|date:"d/m/Y H:i"|default:"Sin dato" }}
+  </span>
+</div>
+
+{# ── KPI Cards ── #}
+<div class="kpi-grid">
+  <div class="kpi-card total">
+    <div class="kpi-label">Total Ingresos</div>
+    <div class="kpi-value">{{ totales.total_ingresos_fmt }}</div>
+    <div class="kpi-sub">{{ totales.num_bancos }} banco{{ totales.num_bancos|pluralize:"s" }} · {{ totales.total_transacciones }} transacciones</div>
+  </div>
+  <div class="kpi-card id-ok">
+    <div class="kpi-label">Identificados</div>
+    <div class="kpi-value">{{ totales.identificados_fmt }}</div>
+    <div class="kpi-sub">{{ totales.pct_identificados }}% con cliente asignado</div>
+  </div>
+  <div class="kpi-card id-nok">
+    <div class="kpi-label">Sin Identificar</div>
+    <div class="kpi-value">{{ totales.no_identificados_fmt }}</div>
+    <div class="kpi-sub">{{ totales.pct_no_identificados }}% requiere gestión</div>
+  </div>
+  <div class="kpi-card alerta">
+    <div class="kpi-label">Cuadre</div>
+    <div class="kpi-value">{% if totales.bancos_con_diferencia == 0 %}OK{% else %}{{ totales.bancos_con_diferencia }} banco{{ totales.bancos_con_diferencia|pluralize:"s" }}{% endif %}</div>
+    <div class="kpi-sub">{% if totales.bancos_con_diferencia == 0 %}Todos los bancos cuadran{% else %}Con diferencia vs. Saint{% endif %}</div>
+  </div>
+</div>
+
+{# ── Detalle por banco ── #}
+<div class="section-title">Detalle por Banco</div>
+<table class="main-table">
+  <thead>
+    <tr>
+      <th class="left">Banco</th>
+      <th>Total Ingresos</th>
+      <th>Identificados</th>
+      <th>Sin Identificar</th>
+      <th>Tx Totales</th>
+      <th>Tx Sin ID</th>
+      <th>Cuadre Saint</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr {% if row.flag_cuadre %}class="row-alerta"{% endif %}>
+      <td class="left" style="font-weight:600;">{{ row.banco }}</td>
+      <td>{{ row.total_ingresos_fmt }}</td>
+      <td style="color:#16a34a;">{{ row.identificados_fmt }}</td>
+      <td style="color:#ea580c;">{{ row.no_identificados_fmt }}</td>
+      <td>{{ row.cant_transacciones }}</td>
+      <td>{{ row.no_identificados_transacciones }}</td>
+      <td>
+        {% if row.flag_cuadre %}
+          <span class="badge b-error">Diferencia</span>
+        {% else %}
+          <span class="badge b-ok">OK</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr>
+      <td colspan="7" style="text-align:center; color:#64748B; padding:16px;">
+        Sin datos para este período.
+      </td>
+    </tr>
+    {% endfor %}
+    {% if rows %}
+    <tr class="totals-row">
+      <td class="left">TOTALES</td>
+      <td>{{ totales.total_ingresos_fmt }}</td>
+      <td>{{ totales.identificados_fmt }}</td>
+      <td>{{ totales.no_identificados_fmt }}</td>
+      <td>{{ totales.total_transacciones }}</td>
+      <td></td>
+      <td></td>
+    </tr>
+    {% endif %}
+  </tbody>
+</table>
+
+{# ── Clientes identificados ── #}
+{% for row in rows %}
+{% if row.detalle_identificados %}
+<div class="section-title">Clientes identificados — {{ row.banco }}</div>
+<table class="detalle-table">
+  <thead>
+    <tr>
+      <th class="left">NIT</th>
+      <th class="left">Cliente</th>
+      <th>Monto</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in row.detalle_identificados %}
+    <tr>
+      <td class="left">{{ item.cliente_nit|default:item.nit|default:"—" }}</td>
+      <td class="left">{{ item.cliente_nombre|default:item.nombre|default:"Cliente" }}</td>
+      <td>${{ item.monto|floatformat:0 }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endfor %}
+{% endblock %}

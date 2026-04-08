@@ -1,0 +1,62 @@
+{% extends "admin/base_site.html" %}
+
+{% block extrastyle %}
+{{ block.super }}
+<link rel="stylesheet" href="/static/css/unfold_panel_views.css" />
+{% endblock %}
+
+{% block content %}
+<div class="uv-wrap">
+  <div class="uv-title">
+    <h1>Cirugías y productividad</h1>
+    <p>Seguimiento operativo de facturación y procedimientos pendientes de cierre.</p>
+  </div>
+
+  <div class="uv-grid-3">
+    <div class="uv-card">
+      <div class="uv-metric-label">Facturados recientes</div>
+      <div class="uv-metric-value">{{ facturados_recientes }}</div>
+      <div class="uv-metric-sub">Total de procedimientos facturados en el periodo.</div>
+    </div>
+    <div class="uv-card" style="grid-column: span 2;">
+      <div class="uv-metric-label">Tendencia (últimos 7 días vs semana anterior)</div>
+      {% if tendencia_pct > 0 %}
+        <div class="uv-metric-value" style="color:#16a34a;">+{{ tendencia_pct }}%</div>
+        <div class="uv-metric-sub">Más procedimientos facturados que la semana anterior.</div>
+      {% elif tendencia_pct < 0 %}
+        <div class="uv-metric-value" style="color:#dc2626;">{{ tendencia_pct }}%</div>
+        <div class="uv-metric-sub">Menos procedimientos facturados que la semana anterior.</div>
+      {% else %}
+        <div class="uv-metric-value" style="color:#6b7280;">—</div>
+        <div class="uv-metric-sub">Mismo ritmo que la semana anterior o sin datos suficientes.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="uv-card">
+    <div class="uv-metric-label" style="margin-bottom: 10px;">Pendientes de facturación</div>
+    <table class="uv-table">
+      <thead>
+        <tr>
+          <th>Fecha cirugía</th>
+          <th>Institución</th>
+          <th>Estado</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for pdte in limbo %}
+          <tr>
+            <td style="text-align:left;">{{ pdte.fecha_cirugia|date:"d M Y H:i" }}</td>
+            <td style="text-align:left;">{{ pdte.institucion.nombre|default:"N/A" }}</td>
+            <td style="text-align:left;">{{ pdte.get_estado_display }}</td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="3" style="text-align:left;">No hay procedimientos pendientes de facturación.</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
