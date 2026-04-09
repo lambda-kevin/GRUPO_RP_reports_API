@@ -3,6 +3,8 @@ import os
 import hashlib
 import time
 import threading
+import unicodedata
+import re
 from decimal import Decimal
 from datetime import datetime, date
 from collections import defaultdict
@@ -220,6 +222,99 @@ def _doc_column_saacxc(db_name):
     raise RuntimeError(f"No se encontró columna de documento en {db_name}.dbo.SAACXC (NumeroD/NumDoc)")
 
 
+def _mapa_ciudad_departamento_db(db_name: str) -> dict[str, str]:
+    cache_key = f"saint:city-dept-map:{db_name}"
+    cached = _cache_get_safe(cache_key)
+    if cached is not None:
+        return cached
+
+    db_safe = _safe_db_name(db_name)
+    conn = _saint_connect(db_name)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT name FROM [{db}].sys.columns WHERE object_id = OBJECT_ID('dbo.SACIUDAD')".format(db=db_safe)
+        )
+        ciudad_cols = {str(r[0]) for r in cursor.fetchall()}
+        if "Descrip" not in ciudad_cols:
+            _cache_set_safe(cache_key, {}, 1800)
+            return {}
+
+        mapa: dict[str, str] = {}
+
+        # Caso 1: departamento explícito en SACIUDAD
+        for col in ("Departamento", "Depto", "Dpto", "Region", "Provincia"):
+            if col not in ciudad_cols:
+                continue
+            sql = """
+            SELECT ISNULL(LTRIM(RTRIM(Descrip)), '') AS ciudad, ISNULL(LTRIM(RTRIM({col})), '') AS depto
+            FROM [{db}].dbo.SACIUDAD
+            """.format(db=db_safe, col=_safe_ident(col))
+            cursor.execute(sql)
+            for r in cursor.fetchall():
+                c_norm = _normalizar_ciudad(r.ciudad)
+                d = (r.depto or "").strip()
+                if c_norm and d:
+                    mapa[c_norm] = d
+            if mapa:
+                _cache_set_safe(cache_key, mapa, 1800)
+                return mapa
+
+        # Caso 2: SACIUDAD.Estado -> SAESTADO
+        if "Estado" in ciudad_cols and _db_exists_with_table(cursor, db_name, "SAESTADO"):
+            cursor.execute(
+                "SELECT name FROM [{db}].sys.columns WHERE object_id = OBJECT_ID('dbo.SAESTADO')".format(db=db_safe)
+            )
+            estado_cols = {str(r[0]) for r in cursor.fetchall()}
+            col_desc = next((c for c in ("Descrip", "Descripcion", "Nombre") if c in estado_cols), None)
+            col_key = next((c for c in ("Estado", "CodEsta", "CodEstado", "Codigo") if c in estado_cols), None)
+            if col_desc and col_key:
+                sql = """
+                SELECT
+                    ISNULL(LTRIM(RTRIM(c.Descrip)), '') AS ciudad,
+                    ISNULL(LTRIM(RTRIM(e.{col_desc})), '') AS depto
+                FROM [{db}].dbo.SACIUDAD c
+                LEFT JOIN [{db}].dbo.SAESTADO e
+                    ON LTRIM(RTRIM(CONVERT(varchar(50), c.Estado))) = LTRIM(RTRIM(CONVERT(varchar(50), e.{col_key})))
+                """.format(db=db_safe, col_desc=_safe_ident(col_desc), col_key=_safe_ident(col_key))
+                cursor.execute(sql)
+                for r in cursor.fetchall():
+                    c_norm = _normalizar_ciudad(r.ciudad)
+                    d = (r.depto or "").strip()
+                    if c_norm and d:
+                        mapa[c_norm] = d
+
+        _cache_set_safe(cache_key, mapa, 1800)
+        return mapa
+    except Exception as exc:
+        logger.warning(f"No se pudo construir mapa ciudad/departamento desde {db_name}: {exc}")
+        _cache_set_safe(cache_key, {}, 300)
+        return {}
+    finally:
+        conn.close()
+
+
+# ─── Clasificación de clientes por perfil ────────────────────────────────────
+_DISTRIBUIDORES_CONVENIO = {'IN05', 'I029', 'I032', 'I035'}
+_PERFIL_PESO = {
+    'Distribuidor': 1,
+    'Cliente Institucional': 2,
+    'Cliente General': 3,
+    'Consumidor Final': 4,
+}
+
+def _asignar_perfil(convenio: str, vendedor: str, es_credito) -> str:
+    conv = (convenio or "").strip()
+    vend = (vendedor or "").strip()
+    if conv in _DISTRIBUIDORES_CONVENIO:
+        return 'Distribuidor'
+    if vend == 'APP':
+        return 'Consumidor Final'
+    if conv == 'P001' and es_credito:
+        return 'Cliente Institucional'
+    return 'Cliente General'
+
+
 def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
     db = _db_cartera(fecha_hasta)
     db_safe = _safe_db_name(db)
@@ -229,7 +324,10 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
         ISNULL(CL.Descrip, '') AS cliente,
         ISNULL(CID.Descrip, 'Sin Ciudad') AS ciudad,
         ISNULL(VD.Descrip, 'Sin Vendedor') AS vendedor,
+        ISNULL(RTRIM(CL.CodVend), '') AS cod_vend,
         ISNULL(VD.Clase, 'Sin Línea') AS linea,
+        ISNULL(RTRIM(CL.CodConv), '') AS convenio,
+        ISNULL(CL.EsCredito, 0) AS es_credito,
         SUM(CASE WHEN DATEDIFF(day, TR.FechaV, ?) <= 0 THEN TR.Saldo ELSE 0 END) AS vigente,
         SUM(CASE WHEN DATEDIFF(day, TR.FechaV, ?) BETWEEN 1 AND 30 THEN TR.Saldo ELSE 0 END) AS v_1_30,
         SUM(CASE WHEN DATEDIFF(day, TR.FechaV, ?) BETWEEN 31 AND 60 THEN TR.Saldo ELSE 0 END) AS v_31_60,
@@ -248,7 +346,7 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
       AND TR.FechaE >= ?
       AND TR.Saldo > 0
       AND SUBSTRING(TR.TipoCxc,1,1) IN ('1','2','6','7')
-    GROUP BY CL.ID3, CL.Descrip, CID.Descrip, VD.Descrip, VD.Clase
+    GROUP BY CL.ID3, CL.Descrip, CID.Descrip, VD.Descrip, CL.CodVend, VD.Clase, CL.CodConv, CL.EsCredito
     ORDER BY SUM(TR.Saldo) DESC
     """.format(db=db_safe)
     params = (
@@ -268,14 +366,21 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
             d91 = float(row.v_91_180 or 0)
             d180 = float(row.v_mas_180 or 0)
             total = float(row.total or 0)
+            convenio = (row.convenio or "").strip()
+            cod_vend = (row.cod_vend or "").strip()
+            vendedor_raw = (row.vendedor or "Sin Vendedor").strip()
+            perfil = _asignar_perfil(convenio, cod_vend, row.es_credito)
             data.append(
                 {
                     "fecha_corte": str(fecha_hasta),
                     "cliente_nit": (row.nit or "").strip(),
                     "cliente_nombre": (row.cliente or "").strip(),
                     "ciudad": (row.ciudad or "Sin Ciudad").strip() or "Sin Ciudad",
-                    "vendedor": (row.vendedor or "Sin Vendedor").strip() or "Sin Vendedor",
+                    "departamento": _ciudad_a_departamento((row.ciudad or "Sin Ciudad").strip() or "Sin Ciudad", db),
+                    "vendedor": vendedor_raw or "Sin Vendedor",
                     "linea": (row.linea or "").strip(),
+                    "convenio": convenio,
+                    "perfil_cliente": perfil,
                     "vigente": vigente,
                     "dias_1_30": d1,
                     "dias_31_60": d31,
@@ -390,10 +495,17 @@ def _consultar_bancos_dashboard(anio, mes_filtro=None, ciudad_filtro=None, vende
         ORDER BY ventas DESC
         """.format(db=db_safe, where_sql=where_sql)
         cursor.execute(sql_ciudad, params)
-        ventas_por_ciudad = [
-            {"ciudad": r.ciudad, "ventas": float(r.ventas or 0), "recaudo": float(r.recaudo or 0)}
-            for r in cursor.fetchall()
-        ]
+        ventas_por_ciudad = []
+        for r in cursor.fetchall():
+            ciudad = (r.ciudad or "Sin Identificar").strip() or "Sin Identificar"
+            ventas_por_ciudad.append(
+                {
+                    "ciudad": ciudad,
+                    "departamento": _ciudad_a_departamento(ciudad, db),
+                    "ventas": float(r.ventas or 0),
+                    "recaudo": float(r.recaudo or 0),
+                }
+            )
 
         sql_ciudades = """
         SELECT DISTINCT ISNULL(cid.Descrip, 'Sin Identificar') AS ciudad
@@ -432,6 +544,37 @@ def _consultar_bancos_dashboard(anio, mes_filtro=None, ciudad_filtro=None, vende
         total_recaudo = sum(x["recaudo"] for x in ventas_por_mes)
         porcentaje = round((total_recaudo / total_ventas) * 100, 2) if total_ventas > 0 else 0
 
+        # Macro vista: agregación por región (departamento) usando el mismo criterio de Cartera
+        by_region = defaultdict(lambda: {"ventas": 0.0, "recaudo": 0.0, "ciudades": []})
+        for c in ventas_por_ciudad:
+            depto = c["departamento"] or "Sin Departamento"
+            by_region[depto]["ventas"] += float(c["ventas"] or 0)
+            by_region[depto]["recaudo"] += float(c["recaudo"] or 0)
+            by_region[depto]["ciudades"].append(
+                {
+                    "ciudad": c["ciudad"],
+                    "ventas": float(c["ventas"] or 0),
+                    "recaudo": float(c["recaudo"] or 0),
+                }
+            )
+
+        ventas_por_region = []
+        for depto, agg in sorted(by_region.items(), key=lambda kv: kv[1]["ventas"], reverse=True):
+            ciudades_ordenadas = sorted(agg["ciudades"], key=lambda x: x["ventas"], reverse=True)
+            ventas_region = float(agg["ventas"] or 0)
+            recaudo_region = float(agg["recaudo"] or 0)
+            ventas_por_region.append(
+                {
+                    "departamento": depto,
+                    "ventas": round(ventas_region, 2),
+                    "recaudo": round(recaudo_region, 2),
+                    "ciudades_count": len(ciudades_ordenadas),
+                    "porcentaje_ventas": round((ventas_region / total_ventas) * 100, 2) if total_ventas > 0 else 0,
+                    "porcentaje_recaudo": round((recaudo_region / total_recaudo) * 100, 2) if total_recaudo > 0 else 0,
+                    "ciudades": ciudades_ordenadas,
+                }
+            )
+
         return {
             "año": int(anio),
             "filtros_aplicados": {
@@ -448,6 +591,7 @@ def _consultar_bancos_dashboard(anio, mes_filtro=None, ciudad_filtro=None, vende
             },
             "ventas_por_mes": ventas_por_mes,
             "ventas_por_ciudad": ventas_por_ciudad,
+            "ventas_por_region": ventas_por_region,
             "opciones_filtros": {
                 "ciudades": ciudades,
                 "meses": [{"value": i, "label": _mes_nombre(i)} for i in range(1, 13)],
@@ -512,6 +656,21 @@ class DashboardResumenView(APIView):
                 "identificados_fmt": _monto_corto(total_identificados),
                 "no_identificados_fmt": _monto_corto(total_no_identificados),
             }
+            # Si Saint está disponible, enriquecemos el panel ejecutivo con top regiones de Bancos
+            try:
+                anio_bancos = int(fecha_corte_bancos.year)
+                bancos_detalle = _bancos_cacheada(anio_bancos, None, None, None)
+                top_regiones = (bancos_detalle.get("ventas_por_region") or [])[:5]
+                bancos_data["top_regiones"] = [
+                    {
+                        "departamento": r.get("departamento", "Sin Departamento"),
+                        "ventas": float(r.get("ventas") or 0),
+                        "recaudo": float(r.get("recaudo") or 0),
+                    }
+                    for r in top_regiones
+                ]
+            except Exception as exc:
+                logger.warning(f"No se pudo enriquecer top_regiones en DashboardResumen: {exc}")
 
         # ── Cartera desde Saint con fecha de corte ──
         cartera_data = {}
@@ -1064,6 +1223,395 @@ Usa formato HTML limpio con <h3>, <p>, <ul>, <li>. Usa colores: #c0392b (crític
             'tiempo_generacion': analisis.tiempo_generacion,
             'generado_at': analisis.generado_at
         })
+
+
+class CarteraGruposView(APIView):
+    """
+    GET /api/cartera/grupos/
+    Retorna cartera agrupada por perfil de cliente (Distribuidor, Cliente Institucional,
+    Cliente General, Consumidor Final) con KPIs macro y detalle micro por cliente.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        fecha = request.query_params.get('fecha')
+        fecha_desde = request.query_params.get('fecha_desde')
+        fecha_hasta = request.query_params.get('fecha_hasta')
+        try:
+            fh = _to_date(fecha or fecha_hasta, timezone.localdate())
+            fd = _to_date(fecha_desde, date(2000, 1, 1))
+            cartera = _cartera_cacheada(fh, fd)
+
+            by_perfil: dict = defaultdict(list)
+            for c in cartera:
+                perfil = c.get("perfil_cliente") or "Cliente General"
+                by_perfil[perfil].append(c)
+
+            total_general = sum(float(c.get("total_deuda") or 0) for c in cartera)
+            result = []
+            for perfil in sorted(by_perfil.keys(), key=lambda p: _PERFIL_PESO.get(p, 99)):
+                clientes = by_perfil[perfil]
+                total_deuda = sum(float(x.get("total_deuda") or 0) for x in clientes)
+                vigente = sum(float(x.get("vigente") or 0) for x in clientes)
+                d1   = sum(float(x.get("dias_1_30")   or 0) for x in clientes)
+                d31  = sum(float(x.get("dias_31_60")  or 0) for x in clientes)
+                d61  = sum(float(x.get("dias_61_90")  or 0) for x in clientes)
+                d91  = sum(float(x.get("dias_91_180") or 0) for x in clientes)
+                d180 = sum(float(x.get("mas_180_dias") or 0) for x in clientes)
+                total_vencida = d1 + d31 + d61 + d91 + d180
+                mora_90 = d91 + d180
+                clientes_out = [
+                    {
+                        "cliente_nit": x.get("cliente_nit"),
+                        "cliente_nombre": x.get("cliente_nombre"),
+                        "ciudad": x.get("ciudad") or "",
+                        "vendedor": x.get("vendedor") or "",
+                        "convenio": x.get("convenio") or "",
+                        "total_deuda": float(x.get("total_deuda") or 0),
+                        "vigente": float(x.get("vigente") or 0),
+                        "dias_1_30": float(x.get("dias_1_30") or 0),
+                        "dias_31_60": float(x.get("dias_31_60") or 0),
+                        "dias_61_90": float(x.get("dias_61_90") or 0),
+                        "dias_91_180": float(x.get("dias_91_180") or 0),
+                        "mas_180_dias": float(x.get("mas_180_dias") or 0),
+                        "total_vencida": (
+                            float(x.get("dias_1_30") or 0)
+                            + float(x.get("dias_31_60") or 0)
+                            + float(x.get("dias_61_90") or 0)
+                            + float(x.get("dias_91_180") or 0)
+                            + float(x.get("mas_180_dias") or 0)
+                        ),
+                        "mora_90": float(x.get("dias_91_180") or 0) + float(x.get("mas_180_dias") or 0),
+                        "dias_mora_max": int(x.get("dias_mora_max") or 0),
+                    }
+                    for x in sorted(clientes, key=lambda r: float(r.get("total_deuda") or 0), reverse=True)
+                ]
+                result.append({
+                    "perfil": perfil,
+                    "peso": _PERFIL_PESO.get(perfil, 99),
+                    "clientes_count": len(clientes),
+                    "total_deuda": total_deuda,
+                    "vigente": vigente,
+                    "dias_1_30": d1,
+                    "dias_31_60": d31,
+                    "dias_61_90": d61,
+                    "dias_91_mas": d91 + d180,
+                    "total_vencida": total_vencida,
+                    "mora_90": mora_90,
+                    "porcentaje": round(total_deuda / total_general * 100, 2) if total_general > 0 else 0,
+                    "clientes": clientes_out,
+                })
+
+            resp = Response({"fecha_corte": fh, "grupos": result, "total_general": total_general})
+            resp["Cache-Control"] = "private, max-age=60"
+            return resp
+        except Exception as e:
+            logger.error(f"Error consultando cartera por grupos (Saint): {str(e)}")
+            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+
+
+# ─── Mapa ciudad → departamento (Colombia) ────────────────────────────────────
+_CIUDAD_DEPARTAMENTO: dict[str, str] = {
+    # Antioquia
+    'Medellín': 'Antioquia', 'Medellin': 'Antioquia',
+    'Bello': 'Antioquia', 'Itagüí': 'Antioquia', 'Itagui': 'Antioquia',
+    'Envigado': 'Antioquia', 'Sabaneta': 'Antioquia',
+    'La Estrella': 'Antioquia', 'Copacabana': 'Antioquia',
+    'Girardota': 'Antioquia', 'Rionegro': 'Antioquia',
+    'Apartadó': 'Antioquia', 'Apartado': 'Antioquia',
+    'Turbo': 'Antioquia', 'Caucasia': 'Antioquia',
+    'Carepa': 'Antioquia', 'Marinilla': 'Antioquia',
+    'El Carmen de Viboral': 'Antioquia',
+    'Abejorral': 'Antioquia', 'Amagá': 'Antioquia', 'Amaga': 'Antioquia',
+    'Andes': 'Antioquia', 'Anorí': 'Antioquia', 'Anori': 'Antioquia',
+    'Arboletes': 'Antioquia', 'Argelia': 'Antioquia',
+    'Barbosa': 'Antioquia', 'Betania': 'Antioquia', 'Betulia': 'Antioquia',
+    'Caldas': 'Antioquia', 'Chigorodó': 'Antioquia', 'Chigorodo': 'Antioquia',
+    'Cisneros': 'Antioquia', 'Ciudad Bolívar': 'Antioquia',
+    'Cocorná': 'Antioquia', 'Cocorna': 'Antioquia',
+    'Concordia': 'Antioquia', 'Dabeiba': 'Antioquia',
+    'Don Matías': 'Antioquia', 'Don Matias': 'Antioquia',
+    'El Bagre': 'Antioquia', 'El Peñol': 'Antioquia', 'El Penol': 'Antioquia',
+    'El Retiro': 'Antioquia', 'El Santuario': 'Antioquia',
+    'Frontino': 'Antioquia', 'Guarne': 'Antioquia', 'Guatapé': 'Antioquia',
+    'Ituango': 'Antioquia', 'Jardín': 'Antioquia', 'Jardin': 'Antioquia',
+    'Jericó': 'Antioquia', 'Jerico': 'Antioquia',
+    'La Ceja': 'Antioquia', 'La Unión': 'Antioquia', 'La Union': 'Antioquia',
+    'Montebello': 'Antioquia', 'Mutatá': 'Antioquia', 'Mutata': 'Antioquia',
+    'Nechí': 'Antioquia', 'Nechi': 'Antioquia',
+    'Puerto Berrío': 'Antioquia', 'Puerto Berrio': 'Antioquia',
+    'Puerto Nare': 'Antioquia', 'Puerto Triunfo': 'Antioquia',
+    'Remedios': 'Antioquia', 'Sabanalarga': 'Antioquia',
+    'Salgar': 'Antioquia', 'San Carlos': 'Antioquia',
+    'San Jerónimo': 'Antioquia', 'San Jeronimo': 'Antioquia',
+    'San Juan de Urabá': 'Antioquia',
+    'San Luis': 'Antioquia', 'San Pedro de los Milagros': 'Antioquia',
+    'San Pedro de Urabá': 'Antioquia',
+    'San Rafael': 'Antioquia', 'San Roque': 'Antioquia',
+    'San Vicente': 'Antioquia', 'Santa Bárbara': 'Antioquia', 'Santa Barbara': 'Antioquia',
+    'Santa Fe de Antioquia': 'Antioquia', 'Santa Rosa de Osos': 'Antioquia',
+    'Segovia': 'Antioquia', 'Sonsón': 'Antioquia', 'Sonson': 'Antioquia',
+    'Sopetrán': 'Antioquia', 'Sopetran': 'Antioquia',
+    'Tarazá': 'Antioquia', 'Taraza': 'Antioquia',
+    'Titiribí': 'Antioquia', 'Titiribi': 'Antioquia',
+    'Urrao': 'Antioquia', 'Valdivia': 'Antioquia',
+    'Vegachí': 'Antioquia', 'Vegachi': 'Antioquia',
+    'Yarumal': 'Antioquia', 'Yolombó': 'Antioquia', 'Yolombo': 'Antioquia',
+    'Yondó': 'Antioquia', 'Yondo': 'Antioquia', 'Zaragoza': 'Antioquia',
+    # Bogotá D.C.
+    'Bogotá': 'Bogotá D.C.', 'Bogota': 'Bogotá D.C.',
+    'Bogotá D.C.': 'Bogotá D.C.',
+    # Valle del Cauca
+    'Cali': 'Valle del Cauca', 'Palmira': 'Valle del Cauca',
+    'Buenaventura': 'Valle del Cauca', 'Tuluá': 'Valle del Cauca',
+    'Tulua': 'Valle del Cauca', 'Buga': 'Valle del Cauca',
+    'Yumbo': 'Valle del Cauca', 'Cartago': 'Valle del Cauca',
+    'Candelaria': 'Valle del Cauca', 'Florida': 'Valle del Cauca',
+    # Atlántico
+    'Barranquilla': 'Atlántico', 'Soledad': 'Atlántico',
+    'Malambo': 'Atlántico', 'Galapa': 'Atlántico',
+    # Bolívar
+    'Cartagena': 'Bolívar', 'Magangué': 'Bolívar', 'Magangue': 'Bolívar',
+    'El Carmen de Bolívar': 'Bolívar',
+    # Santander
+    'Bucaramanga': 'Santander', 'Floridablanca': 'Santander',
+    'Girón': 'Santander', 'Giron': 'Santander',
+    'Barrancabermeja': 'Santander', 'Piedecuesta': 'Santander',
+    'Lebrija': 'Santander', 'San Gil': 'Santander',
+    # Cundinamarca
+    'Soacha': 'Cundinamarca', 'Zipaquirá': 'Cundinamarca', 'Zipaquira': 'Cundinamarca',
+    'Facatativá': 'Cundinamarca', 'Facatativa': 'Cundinamarca',
+    'Chía': 'Cundinamarca', 'Chia': 'Cundinamarca',
+    'Fusagasugá': 'Cundinamarca', 'Fusagasuga': 'Cundinamarca',
+    'Mosquera': 'Cundinamarca', 'Madrid': 'Cundinamarca',
+    'Girardot': 'Cundinamarca', 'La Mesa': 'Cundinamarca',
+    # Risaralda
+    'Pereira': 'Risaralda', 'Dosquebradas': 'Risaralda',
+    'La Virginia': 'Risaralda', 'Santa Rosa de Cabal': 'Risaralda',
+    # Caldas
+    'Manizales': 'Caldas', 'La Dorada': 'Caldas', 'Chinchiná': 'Caldas',
+    # Tolima
+    'Ibagué': 'Tolima', 'Ibague': 'Tolima', 'Espinal': 'Tolima',
+    'El Espinal': 'Tolima', 'Melgar': 'Tolima',
+    # Huila
+    'Neiva': 'Huila', 'Pitalito': 'Huila', 'Garzón': 'Huila',
+    'Garzon': 'Huila', 'La Plata': 'Huila',
+    # Norte de Santander
+    'Cúcuta': 'Norte de Santander', 'Cucuta': 'Norte de Santander',
+    'Villa del Rosario': 'Norte de Santander', 'Ocaña': 'Norte de Santander',
+    'Los Patios': 'Norte de Santander',
+    # Nariño
+    'Pasto': 'Nariño', 'Tumaco': 'Nariño', 'Ipiales': 'Nariño',
+    'Túquerres': 'Nariño',
+    # Meta
+    'Villavicencio': 'Meta', 'Acacías': 'Meta', 'Acacias': 'Meta',
+    # Córdoba
+    'Montería': 'Córdoba', 'Monteria': 'Córdoba',
+    'Cereté': 'Córdoba', 'Cerete': 'Córdoba', 'Lorica': 'Córdoba',
+    # Cesar
+    'Valledupar': 'Cesar', 'Aguachica': 'Cesar',
+    # Magdalena
+    'Santa Marta': 'Magdalena', 'Ciénaga': 'Magdalena', 'Cienaga': 'Magdalena',
+    # Quindío
+    'Armenia': 'Quindío', 'Calarcá': 'Quindío', 'Calarca': 'Quindío',
+    'Montenegro': 'Quindío',
+    # Cauca
+    'Popayán': 'Cauca', 'Popayan': 'Cauca',
+    'Santander de Quilichao': 'Cauca',
+    # La Guajira
+    'Riohacha': 'La Guajira', 'Maicao': 'La Guajira',
+    # Sucre
+    'Sincelejo': 'Sucre', 'Corozal': 'Sucre',
+    # Boyacá
+    'Tunja': 'Boyacá', 'Duitama': 'Boyacá', 'Sogamoso': 'Boyacá',
+    # Chocó
+    'Quibdó': 'Chocó', 'Quibdo': 'Chocó',
+    # Casanare
+    'Yopal': 'Casanare',
+    # Arauca
+    'Arauca': 'Arauca',
+    # Caquetá
+    'Florencia': 'Caquetá',
+    # Putumayo
+    'Mocoa': 'Putumayo',
+    # Amazonas
+    'Leticia': 'Amazonas',
+    # Vichada
+    'Puerto Carreño': 'Vichada',
+    # Guainía
+    'Inírida': 'Guainía',
+    # Guaviare
+    'San José del Guaviare': 'Guaviare',
+}
+
+
+def _normalizar_ciudad(valor: str) -> str:
+    if not valor:
+        return ""
+    v = str(valor).strip()
+    v = unicodedata.normalize('NFKD', v).encode('ascii', 'ignore').decode('ascii').lower()
+    v = v.replace(".", " ").replace("-", " ").replace("_", " ")
+    v = re.sub(r"\s+", " ", v).strip()
+
+    # Prefijos frecuentes en fuentes de datos
+    for pref in ("municipio de ", "ciudad de ", "distrito de "):
+        if v.startswith(pref):
+            v = v[len(pref):].strip()
+
+    # Equivalencias conocidas para evitar fragmentación
+    if v in ("bogota d c", "bogota dc", "bogota distrito capital", "santa fe de bogota"):
+        return "bogota"
+    if v in ("medellin antioquia",):
+        return "medellin"
+    return v
+
+
+_CIUDAD_DEPARTAMENTO_NORM: dict[str, str] = {
+    _normalizar_ciudad(ciudad): depto
+    for ciudad, depto in _CIUDAD_DEPARTAMENTO.items()
+}
+
+
+def _ciudad_a_departamento(ciudad: str, db_name: str | None = None) -> str:
+    if not ciudad:
+        return 'Sin Departamento'
+    c = ciudad.strip()
+    if c in ('Sin Ciudad', 'Sin Identificar', ''):
+        return 'Sin Departamento'
+
+    if db_name:
+        mapa_db = _mapa_ciudad_departamento_db(db_name)
+        depto_db = mapa_db.get(_normalizar_ciudad(c))
+        if depto_db:
+            return depto_db
+
+    if c in _CIUDAD_DEPARTAMENTO:
+        return _CIUDAD_DEPARTAMENTO[c]
+
+    c_norm = _normalizar_ciudad(c)
+    if c_norm in ('sin ciudad', 'sin identificar', ''):
+        return 'Sin Departamento'
+
+    depto = _CIUDAD_DEPARTAMENTO_NORM.get(c_norm)
+    if depto:
+        return depto
+
+    # Evita "regiones huérfanas": ciudades no mapeadas van al bucket común.
+    return 'Sin Departamento'
+
+
+class CarteraRegionesView(APIView):
+    """
+    GET /api/cartera/regiones/
+    Cartera agrupada por departamento, con ranking por deuda total.
+    Cada región desglosa sus ciudades y clientes.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        fecha = request.query_params.get('fecha')
+        fecha_desde = request.query_params.get('fecha_desde')
+        fecha_hasta = request.query_params.get('fecha_hasta')
+        try:
+            fh = _to_date(fecha or fecha_hasta, timezone.localdate())
+            fd = _to_date(fecha_desde, date(2000, 1, 1))
+            cartera = _cartera_cacheada(fh, fd)
+
+            total_general = sum(float(c.get("total_deuda") or 0) for c in cartera)
+            fh_str = cartera[0].get("fecha_corte", str(fh)) if cartera else str(fh)
+
+            # Group by depto → ciudad → clientes
+            by_depto: dict = defaultdict(lambda: defaultdict(list))
+            for c in cartera:
+                ciudad = c.get("ciudad") or "Sin Ciudad"
+                depto = c.get("departamento") or _ciudad_a_departamento(ciudad)
+                by_depto[depto][ciudad].append(c)
+
+            # Build result sorted by total_deuda desc
+            result = []
+            for depto, ciudades_map in sorted(
+                by_depto.items(),
+                key=lambda kv: sum(
+                    float(c.get("total_deuda") or 0)
+                    for clientes in kv[1].values()
+                    for c in clientes
+                ),
+                reverse=True,
+            ):
+                all_clientes = [c for cl in ciudades_map.values() for c in cl]
+                total_deuda = sum(float(x.get("total_deuda") or 0) for x in all_clientes)
+                vigente  = sum(float(x.get("vigente") or 0) for x in all_clientes)
+                d1   = sum(float(x.get("dias_1_30")   or 0) for x in all_clientes)
+                d31  = sum(float(x.get("dias_31_60")  or 0) for x in all_clientes)
+                d61  = sum(float(x.get("dias_61_90")  or 0) for x in all_clientes)
+                d91  = sum(float(x.get("dias_91_180") or 0) for x in all_clientes)
+                d180 = sum(float(x.get("mas_180_dias") or 0) for x in all_clientes)
+                mora_90 = d91 + d180
+
+                # Cities sorted by deuda desc
+                ciudades_out = []
+                for ciudad, clientes in sorted(
+                    ciudades_map.items(),
+                    key=lambda kv: sum(float(c.get("total_deuda") or 0) for c in kv[1]),
+                    reverse=True,
+                ):
+                    ct   = sum(float(x.get("total_deuda") or 0) for x in clientes)
+                    cv   = sum(float(x.get("vigente") or 0) for x in clientes)
+                    c1   = sum(float(x.get("dias_1_30")   or 0) for x in clientes)
+                    c31  = sum(float(x.get("dias_31_60")  or 0) for x in clientes)
+                    c61  = sum(float(x.get("dias_61_90")  or 0) for x in clientes)
+                    c91  = sum(float(x.get("dias_91_180") or 0) for x in clientes)
+                    c180 = sum(float(x.get("mas_180_dias") or 0) for x in clientes)
+                    ciudades_out.append({
+                        "ciudad": ciudad,
+                        "clientes_count": len(clientes),
+                        "total_deuda": ct,
+                        "vigente": cv,
+                        "dias_1_30": c1,
+                        "dias_31_60": c31,
+                        "dias_61_90": c61,
+                        "dias_91_mas": c91 + c180,
+                        "total_vencida": c1 + c31 + c61 + c91 + c180,
+                        "porcentaje": round(ct / total_general * 100, 2) if total_general > 0 else 0,
+                        "clientes": [
+                            {
+                                "cliente_nit": x.get("cliente_nit"),
+                                "cliente_nombre": x.get("cliente_nombre"),
+                                "total_deuda": float(x.get("total_deuda") or 0),
+                                "vigente": float(x.get("vigente") or 0),
+                                "dias_91_180": float(x.get("dias_91_180") or 0),
+                                "mas_180_dias": float(x.get("mas_180_dias") or 0),
+                                "dias_mora_max": int(x.get("dias_mora_max") or 0),
+                            }
+                            for x in sorted(clientes, key=lambda r: float(r.get("total_deuda") or 0), reverse=True)
+                        ],
+                    })
+
+                result.append({
+                    "departamento": depto,
+                    "clientes_count": len(all_clientes),
+                    "ciudades_count": len(ciudades_map),
+                    "total_deuda": total_deuda,
+                    "vigente": vigente,
+                    "dias_1_30": d1,
+                    "dias_31_60": d31,
+                    "dias_61_90": d61,
+                    "dias_91_mas": d91 + d180,
+                    "total_vencida": d1 + d31 + d61 + d91 + d180,
+                    "mora_90": mora_90,
+                    "porcentaje": round(total_deuda / total_general * 100, 2) if total_general > 0 else 0,
+                    "ciudades": ciudades_out,
+                })
+
+            for i, r in enumerate(result):
+                r["ranking"] = i + 1
+
+            resp = Response({"fecha_corte": fh_str, "regiones": result, "total_general": total_general})
+            resp["Cache-Control"] = "private, max-age=60"
+            return resp
+        except Exception as e:
+            logger.error(f"Error consultando cartera por región (Saint): {str(e)}")
+            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
 
 
 class CarteraComercialView(APIView):
