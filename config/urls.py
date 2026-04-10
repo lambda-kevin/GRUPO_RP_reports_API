@@ -11,7 +11,7 @@ from apps.usuarios.api_views import MeView, CookieTokenRefreshView, LogoutView
 from apps.reporteria.api_views import (
     DashboardResumenView, BancosListView, CarteraListView, LogEnvioListView,
     CarteraFacturasView, CarteraCiudadesView, CarteraProximosVencimientosView, CarteraAnalisisIAView,
-    CarteraComercialView, CarteraGruposView, CarteraRegionesView, DashboardBancosView,
+    CarteraComercialView, CarteraGruposView, CarteraRegionesView, DashboardBancosView, DashboardTesoreriaView,
 )
 from apps.agente.api_views import ConversacionListCreateView, ConversacionDetailView, MensajeListCreateView
 
@@ -47,9 +47,6 @@ urlpatterns = [
     path("admin/agente/conversacion/<uuid:conv_id>/rename/", ConversacionAgenteRenombrarView.as_view(), name="agente-conv-rename"),
     path("admin/", admin.site.urls),
 
-    # Operativo REST API (existing)
-    path("api/v1/", include("apps.operativo.pedidos.urls")),
-
     # Auth REST API
     path("api/auth/login/", CustomTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/refresh/", CookieTokenRefreshView.as_view(), name="token_refresh"),
@@ -59,6 +56,7 @@ urlpatterns = [
     # Dashboard & Reports REST API
     path("api/dashboard/resumen/", DashboardResumenView.as_view(), name="dashboard-resumen"),
     path("api/dashboard/bancos/", DashboardBancosView.as_view(), name="dashboard-bancos"),
+    path("api/dashboard/tesoreria/", DashboardTesoreriaView.as_view(), name="dashboard-tesoreria"),
     path("api/bancos/", BancosListView.as_view(), name="bancos-list"),
     path("api/cartera/", CarteraListView.as_view(), name="cartera-list"),
     path("api/cartera/facturas/", CarteraFacturasView.as_view(), name="cartera-facturas"),

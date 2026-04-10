@@ -59,6 +59,7 @@ SAINT_PASSWORD = os.getenv("SAINT_PASSWORD", "")
 SAINT_DRIVER = os.getenv("SAINT_ODBC_DRIVER", "ODBC Driver 18 for SQL Server")
 CARTERA_CACHE_TTL = 600
 BANCOS_CACHE_TTL = 300
+TESORERIA_CACHE_TTL = 300
 _MEM_CACHE = {}
 
 # Per-key locks to prevent thundering herd: only one thread queries Saint per cache key
@@ -324,7 +325,7 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
         ISNULL(CL.Descrip, '') AS cliente,
         ISNULL(CID.Descrip, 'Sin Ciudad') AS ciudad,
         ISNULL(VD.Descrip, 'Sin Vendedor') AS vendedor,
-        ISNULL(RTRIM(CL.CodVend), '') AS cod_vend,
+        ISNULL(RTRIM(TR.CodVend), '') AS cod_vend,
         ISNULL(VD.Clase, 'Sin Línea') AS linea,
         ISNULL(RTRIM(CL.CodConv), '') AS convenio,
         ISNULL(CL.EsCredito, 0) AS es_credito,
@@ -341,12 +342,12 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
     FROM [{db}].dbo.SAACXC TR
     JOIN [{db}].dbo.SACLIE CL ON TR.CodClie = CL.CodClie
     LEFT JOIN [{db}].dbo.SACIUDAD CID ON CL.Ciudad = CID.Ciudad
-    LEFT JOIN [{db}].dbo.SAVEND VD ON CL.CodVend = VD.CodVend
+    LEFT JOIN [{db}].dbo.SAVEND VD ON TR.CodVend = VD.CodVend
     WHERE TR.FechaE <= ?
       AND TR.FechaE >= ?
       AND TR.Saldo > 0
       AND SUBSTRING(TR.TipoCxc,1,1) IN ('1','2','6','7')
-    GROUP BY CL.ID3, CL.Descrip, CID.Descrip, VD.Descrip, CL.CodVend, VD.Clase, CL.CodConv, CL.EsCredito
+    GROUP BY CL.ID3, CL.Descrip, CID.Descrip, VD.Descrip, TR.CodVend, VD.Clase, CL.CodConv, CL.EsCredito
     ORDER BY SUM(TR.Saldo) DESC
     """.format(db=db_safe)
     params = (
@@ -377,7 +378,8 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
                     "cliente_nombre": (row.cliente or "").strip(),
                     "ciudad": (row.ciudad or "Sin Ciudad").strip() or "Sin Ciudad",
                     "departamento": _ciudad_a_departamento((row.ciudad or "Sin Ciudad").strip() or "Sin Ciudad", db),
-                    "vendedor": vendedor_raw or "Sin Vendedor",
+                    "cod_vend": cod_vend,
+                    "vendedor": vendedor_raw or "Sin Línea",
                     "linea": (row.linea or "").strip(),
                     "convenio": convenio,
                     "perfil_cliente": perfil,
@@ -413,6 +415,86 @@ def _cartera_cacheada(fecha_hasta, fecha_desde):
             resultado = _consultar_cartera_saint(fecha_hasta, fecha_desde)
             _cache_set_safe(key, resultado, CARTERA_CACHE_TTL)
     return resultado
+
+
+def _consolidar_por_cliente(cartera_raw):
+    """
+    Colapsa los datos por-línea (un registro por cliente+CodVend) en datos
+    por-cliente (un registro por NIT), sumando todos los tramos de mora y
+    embebiendo un array 'lineas' con el desglose original.
+    Usar en todas las vistas que presentan cartera a nivel de cliente.
+    """
+    by_nit: dict = defaultdict(list)
+    for row in cartera_raw:
+        by_nit[row["cliente_nit"]].append(row)
+
+    result = []
+    for nit, lineas in by_nit.items():
+        base = lineas[0]
+        total_deuda = sum(float(l.get("total_deuda") or 0) for l in lineas)
+        vigente  = sum(float(l.get("vigente")     or 0) for l in lineas)
+        d1       = sum(float(l.get("dias_1_30")   or 0) for l in lineas)
+        d31      = sum(float(l.get("dias_31_60")  or 0) for l in lineas)
+        d61      = sum(float(l.get("dias_61_90")  or 0) for l in lineas)
+        d91      = sum(float(l.get("dias_91_180") or 0) for l in lineas)
+        d180     = sum(float(l.get("mas_180_dias") or 0) for l in lineas)
+        dias_mora_max = max(int(l.get("dias_mora_max") or 0) for l in lineas)
+
+        fechas_venc = [l["proxima_fecha_vencimiento"] for l in lineas if l.get("proxima_fecha_vencimiento")]
+        proxima_fecha_vencimiento = min(fechas_venc) if fechas_venc else None
+        fechas_fac = [l["ultima_factura"] for l in lineas if l.get("ultima_factura")]
+        ultima_factura = max(fechas_fac) if fechas_fac else None
+
+        # Deduplica líneas manteniendo el orden de aparición
+        nombres_linea = list(dict.fromkeys(l.get("vendedor", "") for l in lineas if l.get("vendedor") and l.get("vendedor") != "Sin Línea"))
+        cod_vends     = list(dict.fromkeys(l.get("cod_vend", "") for l in lineas if l.get("cod_vend")))
+
+        result.append({
+            "fecha_corte": base["fecha_corte"],
+            "cliente_nit": nit,
+            "cliente_nombre": base["cliente_nombre"],
+            "ciudad": base["ciudad"],
+            "departamento": base["departamento"],
+            "convenio": base["convenio"],
+            "perfil_cliente": base["perfil_cliente"],
+            "responsable_cobro": base["responsable_cobro"],
+            "fuente_db": base.get("fuente_db", ""),
+            "vigente": vigente,
+            "dias_1_30": d1,
+            "dias_31_60": d31,
+            "dias_61_90": d61,
+            "dias_91_180": d91,
+            "mas_180_dias": d180,
+            "total_deuda": total_deuda,
+            "dias_mora_max": dias_mora_max,
+            "proxima_fecha_vencimiento": proxima_fecha_vencimiento,
+            "ultima_factura": ultima_factura,
+            # Dimensiones consolidadas (compatibilidad con frontend)
+            "vendedor": ", ".join(nombres_linea) if nombres_linea else "Sin Línea",
+            "linea": ", ".join(dict.fromkeys(l.get("linea", "") for l in lineas if l.get("linea"))),
+            "cod_vend": ", ".join(cod_vends),
+            # Desglose por línea para vista detalle
+            "lineas": sorted(
+                [
+                    {
+                        "cod_vend": l.get("cod_vend", ""),
+                        "linea_nombre": l.get("vendedor") or "Sin Línea",
+                        "total_deuda": float(l.get("total_deuda") or 0),
+                        "vigente": float(l.get("vigente") or 0),
+                        "dias_1_30": float(l.get("dias_1_30") or 0),
+                        "dias_31_60": float(l.get("dias_31_60") or 0),
+                        "dias_61_90": float(l.get("dias_61_90") or 0),
+                        "dias_91_180": float(l.get("dias_91_180") or 0),
+                        "mas_180_dias": float(l.get("mas_180_dias") or 0),
+                    }
+                    for l in lineas
+                ],
+                key=lambda x: x["total_deuda"],
+                reverse=True,
+            ),
+        })
+
+    return sorted(result, key=lambda x: float(x.get("total_deuda") or 0), reverse=True)
 
 
 def _mes_nombre(mes_num):
@@ -619,6 +701,251 @@ def _bancos_cacheada(anio, mes_filtro=None, ciudad_filtro=None, vendedor_filtro=
     return cached
 
 
+def _db_tesoreria(anio):
+    candidatas_env = os.getenv("SAINT_TESORERIA_DB_CANDIDATES", "")
+    candidatas = [x.strip() for x in candidatas_env.split(",") if x.strip()]
+    if not candidatas:
+        candidatas = ["EnterpriseAdmin_RP", "EnterpriseAdminDb", "Cierremes"]
+    probe_sql = "SELECT COUNT(1) FROM [{db}].dbo.SAACXP WHERE YEAR(FechaE) = ?"
+    return _descubrir_db("SAACXP", candidatas, probe_sql=probe_sql, probe_params=[anio])
+
+
+def _table_columns(cursor, db_name, table_name):
+    db_safe = _safe_db_name(db_name)
+    table_safe = _safe_ident(table_name)
+    sql = "SELECT name FROM [{db}].sys.columns WHERE object_id = OBJECT_ID('dbo.{table}')".format(
+        db=db_safe,
+        table=table_safe,
+    )
+    cursor.execute(sql)
+    return {str(r[0]) for r in cursor.fetchall()}
+
+
+def _pick_column(columns: set[str], candidates: tuple[str, ...], label: str):
+    for col in candidates:
+        if col in columns:
+            return col
+    raise RuntimeError(f"No se encontró columna requerida '{label}'. Candidatas: {', '.join(candidates)}")
+
+
+def _consultar_tesoreria_dashboard(anio, mes_filtro=None):
+    db = _db_tesoreria(anio)
+    db_safe = _safe_db_name(db)
+    conn = _saint_connect(db)
+    try:
+        cursor = conn.cursor()
+        cols_cxp = _table_columns(cursor, db, "SAACXP")
+
+        fecha_col = _pick_column(cols_cxp, ("FechaE", "Fecha", "FechaI"), "fecha emisión CxP")
+        fecha_v_col = _pick_column(cols_cxp, ("FechaV", "FechaVen"), "fecha vencimiento CxP")
+        total_col = _pick_column(cols_cxp, ("MtoTotal", "Monto", "Total"), "monto total CxP")
+        saldo_col = _pick_column(cols_cxp, ("Saldo", "SaldoAct", "MtoSaldo"), "saldo CxP")
+        pagos_col = _pick_column(cols_cxp, ("MtoPagos", "MtoPago"), "pagos CxP")
+        prov_col = _pick_column(cols_cxp, ("CodProv", "CodProve", "CodTer"), "código proveedor")
+        doc_col = _pick_column(cols_cxp, ("NumeroD", "NumDoc"), "documento CxP")
+
+        where_cxp = [f"YEAR(cx.{_safe_ident(fecha_col)}) = ?"]
+        params_cxp = [anio]
+        if mes_filtro:
+            where_cxp.append(f"MONTH(cx.{_safe_ident(fecha_col)}) = ?")
+            params_cxp.append(mes_filtro)
+        where_cxp_sql = " AND ".join(where_cxp)
+
+        prov_join = ""
+        prov_name_sql = "ISNULL(CONVERT(varchar(100), cx.{prov_col}), 'Sin Proveedor')".format(
+            prov_col=_safe_ident(prov_col),
+        )
+        if _db_exists_with_table(cursor, db, "SAPROV"):
+            cols_prov = _table_columns(cursor, db, "SAPROV")
+            if "CodProv" in cols_prov:
+                prov_desc_col = _pick_column(cols_prov, ("Descrip", "Descripcion", "Nombre"), "nombre proveedor")
+                prov_join = "LEFT JOIN [{db}].dbo.SAPROV pr ON cx.{cxp_prov} = pr.CodProv".format(
+                    db=db_safe,
+                    cxp_prov=_safe_ident(prov_col),
+                )
+                prov_name_sql = "ISNULL(pr.{prov_desc}, ISNULL(CONVERT(varchar(100), cx.{cxp_prov}), 'Sin Proveedor'))".format(
+                    prov_desc=_safe_ident(prov_desc_col),
+                    cxp_prov=_safe_ident(prov_col),
+                )
+
+        sql_cxp_edad = """
+        SELECT
+            CASE
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) <= 0 THEN 'Por vencer'
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 1 AND 30 THEN '1-30 días'
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 31 AND 60 THEN '31-60 días'
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 61 AND 90 THEN '61-90 días'
+                ELSE '+90 días'
+            END AS tramo,
+            SUM(ISNULL(cx.{saldo}, 0)) AS saldo
+        FROM [{db}].dbo.SAACXP cx
+        WHERE {where_sql}
+          AND ISNULL(cx.{saldo}, 0) > 0
+        GROUP BY
+            CASE
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) <= 0 THEN 'Por vencer'
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 1 AND 30 THEN '1-30 días'
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 31 AND 60 THEN '31-60 días'
+                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 61 AND 90 THEN '61-90 días'
+                ELSE '+90 días'
+            END
+        """.format(
+            db=db_safe,
+            where_sql=where_cxp_sql,
+            saldo=_safe_ident(saldo_col),
+            fecha_v=_safe_ident(fecha_v_col),
+        )
+        cursor.execute(sql_cxp_edad, params_cxp)
+        cxp_por_edad = [{"tramo": r.tramo, "saldo": float(r.saldo or 0)} for r in cursor.fetchall()]
+
+        sql_proximos = """
+        SELECT TOP 100
+            {prov_name} AS proveedor,
+            ISNULL(CONVERT(varchar(100), cx.{doc_col}), '') AS documento,
+            CONVERT(varchar, cx.{fecha_v}, 23) AS fecha_vencimiento,
+            ISNULL(cx.{saldo}, 0) AS saldo,
+            DATEDIFF(day, CAST(GETDATE() AS date), cx.{fecha_v}) AS dias_para_vencer
+        FROM [{db}].dbo.SAACXP cx
+        {prov_join}
+        WHERE {where_sql}
+          AND ISNULL(cx.{saldo}, 0) > 0
+          AND cx.{fecha_v} BETWEEN CAST(GETDATE() AS date) AND DATEADD(day, 60, CAST(GETDATE() AS date))
+        ORDER BY cx.{fecha_v} ASC
+        """.format(
+            db=db_safe,
+            prov_name=prov_name_sql,
+            prov_join=prov_join,
+            where_sql=where_cxp_sql,
+            saldo=_safe_ident(saldo_col),
+            fecha_v=_safe_ident(fecha_v_col),
+            doc_col=_safe_ident(doc_col),
+        )
+        cursor.execute(sql_proximos, params_cxp)
+        proximos_pagos = [
+            {
+                "proveedor": r.proveedor or "Sin Proveedor",
+                "documento": r.documento or "",
+                "fecha_vencimiento": r.fecha_vencimiento,
+                "saldo": float(r.saldo or 0),
+                "dias_para_vencer": int(r.dias_para_vencer or 0),
+            }
+            for r in cursor.fetchall()
+        ]
+
+        sql_ingresos = """
+        SELECT
+            MONTH(f.FechaE) AS mes_num,
+            SUM(
+                CASE
+                    WHEN ISNULL(f.MtoPagos, 0) > 0 THEN ISNULL(f.MtoPagos, 0)
+                    WHEN (ISNULL(f.MtoTotal, 0) - ISNULL(f.SaldoAct, 0)) > 0 THEN (ISNULL(f.MtoTotal, 0) - ISNULL(f.SaldoAct, 0))
+                    ELSE 0
+                END
+            ) AS ingresos
+        FROM [{db}].dbo.SAFACT f
+        WHERE YEAR(f.FechaE) = ?
+        {mes_clause}
+        GROUP BY MONTH(f.FechaE)
+        ORDER BY MONTH(f.FechaE)
+        """.format(
+            db=db_safe,
+            mes_clause="AND MONTH(f.FechaE) = ?" if mes_filtro else "",
+        )
+        params_ingresos = [anio] + ([mes_filtro] if mes_filtro else [])
+        cursor.execute(sql_ingresos, params_ingresos)
+        ingresos_por_mes = [{"mes": _mes_nombre(int(r.mes_num)), "mes_num": int(r.mes_num), "ingresos": float(r.ingresos or 0)} for r in cursor.fetchall()]
+
+        sql_egresos = """
+        SELECT
+            MONTH(cx.{fecha_col}) AS mes_num,
+            SUM(
+                CASE
+                    WHEN ISNULL(cx.{pagos_col}, 0) > 0 THEN ISNULL(cx.{pagos_col}, 0)
+                    WHEN (ISNULL(cx.{total_col}, 0) - ISNULL(cx.{saldo_col}, 0)) > 0 THEN (ISNULL(cx.{total_col}, 0) - ISNULL(cx.{saldo_col}, 0))
+                    ELSE 0
+                END
+            ) AS egresos
+        FROM [{db}].dbo.SAACXP cx
+        WHERE YEAR(cx.{fecha_col}) = ?
+        {mes_clause}
+        GROUP BY MONTH(cx.{fecha_col})
+        ORDER BY MONTH(cx.{fecha_col})
+        """.format(
+            db=db_safe,
+            fecha_col=_safe_ident(fecha_col),
+            pagos_col=_safe_ident(pagos_col),
+            total_col=_safe_ident(total_col),
+            saldo_col=_safe_ident(saldo_col),
+            mes_clause=f"AND MONTH(cx.{_safe_ident(fecha_col)}) = ?" if mes_filtro else "",
+        )
+        params_egresos = [anio] + ([mes_filtro] if mes_filtro else [])
+        cursor.execute(sql_egresos, params_egresos)
+        egresos_rows = cursor.fetchall()
+        egresos_por_mes = {int(r.mes_num): float(r.egresos or 0) for r in egresos_rows}
+
+        flujo_por_mes = []
+        for item in ingresos_por_mes:
+            mes_num = int(item["mes_num"])
+            ingresos = float(item["ingresos"] or 0)
+            egresos = float(egresos_por_mes.get(mes_num, 0) or 0)
+            flujo_por_mes.append(
+                {
+                    "mes": item["mes"],
+                    "mes_num": mes_num,
+                    "ingresos": ingresos,
+                    "egresos": egresos,
+                    "flujo_neto": ingresos - egresos,
+                }
+            )
+
+        total_cxp = sum(x["saldo"] for x in cxp_por_edad)
+        pagos_7 = sum(x["saldo"] for x in proximos_pagos if 0 <= int(x.get("dias_para_vencer") or 0) <= 7)
+        pagos_30 = sum(x["saldo"] for x in proximos_pagos if 0 <= int(x.get("dias_para_vencer") or 0) <= 30)
+        total_ingresos = sum(x["ingresos"] for x in ingresos_por_mes)
+        total_egresos = sum(x["egresos"] for x in flujo_por_mes)
+
+        return {
+            "año": int(anio),
+            "mes": int(mes_filtro) if mes_filtro else None,
+            "kpis": {
+                "cxp_total": round(total_cxp, 2),
+                "cxp_total_fmt": _monto_corto(total_cxp),
+                "pagos_7_dias": round(pagos_7, 2),
+                "pagos_7_dias_fmt": _monto_corto(pagos_7),
+                "pagos_30_dias": round(pagos_30, 2),
+                "pagos_30_dias_fmt": _monto_corto(pagos_30),
+                "ingresos_periodo": round(total_ingresos, 2),
+                "ingresos_periodo_fmt": _monto_corto(total_ingresos),
+                "egresos_periodo": round(total_egresos, 2),
+                "egresos_periodo_fmt": _monto_corto(total_egresos),
+                "flujo_neto_periodo": round(total_ingresos - total_egresos, 2),
+                "flujo_neto_periodo_fmt": _monto_corto(total_ingresos - total_egresos),
+            },
+            "cxp_por_edad": cxp_por_edad,
+            "proximos_pagos": proximos_pagos,
+            "ingresos_bancarios": ingresos_por_mes,
+            "flujo": flujo_por_mes,
+            "fuente_db": db,
+            "ultima_actualizacion": timezone.now().isoformat(),
+        }
+    finally:
+        conn.close()
+
+
+def _tesoreria_cacheada(anio, mes_filtro=None):
+    key_raw = f"{anio}|{mes_filtro or ''}"
+    key = f"tesoreria:dashboard:{hashlib.md5(key_raw.encode()).hexdigest()}"
+    cached = _cache_get_safe(key)
+    if cached is not None:
+        return cached
+    with _key_lock(key):
+        cached = _cache_get_safe(key)
+        if cached is None:
+            cached = _consultar_tesoreria_dashboard(anio, mes_filtro)
+            _cache_set_safe(key, cached, TESORERIA_CACHE_TTL)
+    return cached
+
+
 class DashboardResumenView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -675,7 +1002,7 @@ class DashboardResumenView(APIView):
         # ── Cartera desde Saint con fecha de corte ──
         cartera_data = {}
         try:
-            cartera = _cartera_cacheada(fecha_cartera, date(2000, 1, 1))
+            cartera = _consolidar_por_cliente(_cartera_cacheada(fecha_cartera, date(2000, 1, 1)))
             if cartera:
                 def _f(key, row): return float(row.get(key) or 0)
 
@@ -860,7 +1187,8 @@ class CarteraListView(APIView):
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
-            data = _cartera_cacheada(fh, fd)
+            raw = _cartera_cacheada(fh, fd)
+            data = _consolidar_por_cliente(raw)
             resp = Response(data)
             resp["Cache-Control"] = "private, max-age=60"
             return resp
@@ -960,7 +1288,7 @@ class CarteraCiudadesView(APIView):
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
-            cartera = _cartera_cacheada(fh, fd)
+            cartera = _consolidar_por_cliente(_cartera_cacheada(fh, fd))
 
             by_city = defaultdict(list)
             for c in cartera:
@@ -1045,7 +1373,7 @@ class CarteraProximosVencimientosView(APIView):
                 ISNULL(VD.Descrip, 'Sin Vendedor') AS vendedor
             FROM [{db}].dbo.SAACXC TR
             JOIN  [{db}].dbo.SACLIE CL ON TR.CodClie  = CL.CodClie
-            LEFT JOIN [{db}].dbo.SAVEND VD ON CL.CodVend = VD.CodVend
+            LEFT JOIN [{db}].dbo.SAVEND VD ON TR.CodVend = VD.CodVend
             WHERE TR.Saldo > 0
               AND TR.FechaV > ?
               AND TR.FechaV <= DATEADD(day, 20, ?)
@@ -1064,7 +1392,8 @@ class CarteraProximosVencimientosView(APIView):
                     'fecha_vencimiento': row.fecha_vencimiento,
                     'saldo': float(row.saldo),
                     'dias_para_vencer': row.dias_para_vencer,
-                    'vendedor': row.vendedor
+                    'linea': row.vendedor,    # nombre de línea desde SAVEND (no persona)
+                    'vendedor': row.vendedor  # campo heredado para compatibilidad
                 })
 
             conn.close()
@@ -1240,7 +1569,7 @@ class CarteraGruposView(APIView):
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
-            cartera = _cartera_cacheada(fh, fd)
+            cartera = _consolidar_por_cliente(_cartera_cacheada(fh, fd))
 
             by_perfil: dict = defaultdict(list)
             for c in cartera:
@@ -1515,7 +1844,7 @@ class CarteraRegionesView(APIView):
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
-            cartera = _cartera_cacheada(fh, fd)
+            cartera = _consolidar_por_cliente(_cartera_cacheada(fh, fd))
 
             total_general = sum(float(c.get("total_deuda") or 0) for c in cartera)
             fh_str = cartera[0].get("fecha_corte", str(fh)) if cartera else str(fh)
@@ -1617,7 +1946,9 @@ class CarteraRegionesView(APIView):
 class CarteraComercialView(APIView):
     """
     GET /api/cartera/comerciales/
-    Retorna cartera agrupada por vendedor/comercial con detalle de clientes
+    Retorna cartera agrupada por Línea de Producto (CodVend/SAVEND).
+    Cada "línea" lista los clientes que tienen deuda en esa línea.
+    Usa datos crudos (por-línea) directamente de Saint.
     """
     permission_classes = [IsAuthenticated]
 
@@ -1628,26 +1959,29 @@ class CarteraComercialView(APIView):
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
-            cartera = _cartera_cacheada(fh, fd)
+            # Datos crudos por (cliente, línea) — NO consolidar aquí
+            cartera_raw = _cartera_cacheada(fh, fd)
 
-            by_vendor = defaultdict(list)
-            for c in cartera:
-                by_vendor[c.get("vendedor") or "Sin Comercial"].append(c)
+            # Agrupar por cod_vend (código de línea)
+            by_linea: dict = defaultdict(list)
+            for c in cartera_raw:
+                clave = (c.get("cod_vend") or "00", c.get("vendedor") or "Sin Línea")
+                by_linea[clave].append(c)
 
-            total_general = sum(float(c.get("total_deuda") or 0) for c in cartera)
+            total_general = sum(float(c.get("total_deuda") or 0) for c in cartera_raw)
             result = []
-            for vendedor, clientes in sorted(
-                by_vendor.items(),
+            for (cod_vend, linea_nombre), registros in sorted(
+                by_linea.items(),
                 key=lambda kv: sum(float(x.get("total_deuda") or 0) for x in kv[1]),
                 reverse=True,
             ):
-                total_deuda = sum(float(x.get("total_deuda") or 0) for x in clientes)
-                vigente = sum(float(x.get("vigente") or 0) for x in clientes)
-                d1 = sum(float(x.get("dias_1_30") or 0) for x in clientes)
-                d31 = sum(float(x.get("dias_31_60") or 0) for x in clientes)
-                d61 = sum(float(x.get("dias_61_90") or 0) for x in clientes)
-                d91 = sum(float(x.get("dias_91_180") or 0) for x in clientes)
-                d180 = sum(float(x.get("mas_180_dias") or 0) for x in clientes)
+                total_deuda = sum(float(x.get("total_deuda") or 0) for x in registros)
+                vigente = sum(float(x.get("vigente") or 0) for x in registros)
+                d1   = sum(float(x.get("dias_1_30")   or 0) for x in registros)
+                d31  = sum(float(x.get("dias_31_60")  or 0) for x in registros)
+                d61  = sum(float(x.get("dias_61_90")  or 0) for x in registros)
+                d91  = sum(float(x.get("dias_91_180") or 0) for x in registros)
+                d180 = sum(float(x.get("mas_180_dias") or 0) for x in registros)
                 total_vencida = d1 + d31 + d61 + d91 + d180
                 clientes_out = [
                     {
@@ -1660,29 +1994,29 @@ class CarteraComercialView(APIView):
                         "dias_mora_max": int(x.get("dias_mora_max") or 0),
                         "ciudad": x.get("ciudad") or "",
                     }
-                    for x in sorted(clientes, key=lambda r: float(r.get("total_deuda") or 0), reverse=True)
+                    for x in sorted(registros, key=lambda r: float(r.get("total_deuda") or 0), reverse=True)
                 ]
-                result.append(
-                    {
-                        "vendedor": vendedor,
-                        "clientes_count": len(clientes),
-                        "total_deuda": total_deuda,
-                        "vigente": vigente,
-                        "dias_1_30": d1,
-                        "dias_31_60": d31,
-                        "dias_61_90": d61,
-                        "dias_91_mas": d91 + d180,
-                        "total_vencida": total_vencida,
-                        "porcentaje": round((total_deuda / total_general * 100), 2) if total_general > 0 else 0,
-                        "clientes": clientes_out,
-                    }
-                )
+                result.append({
+                    "vendedor": linea_nombre,   # campo heredado — contiene nombre de línea
+                    "linea": linea_nombre,
+                    "cod_vend": cod_vend,
+                    "clientes_count": len(registros),
+                    "total_deuda": total_deuda,
+                    "vigente": vigente,
+                    "dias_1_30": d1,
+                    "dias_31_60": d31,
+                    "dias_61_90": d61,
+                    "dias_91_mas": d91 + d180,
+                    "total_vencida": total_vencida,
+                    "porcentaje": round((total_deuda / total_general * 100), 2) if total_general > 0 else 0,
+                    "clientes": clientes_out,
+                })
 
-            resp = Response({"fecha_corte": fh, "comerciales": result, "total_general": total_general})
+            resp = Response({"fecha_corte": fh, "comerciales": result, "lineas": result, "total_general": total_general})
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando cartera por comercial (Saint): {str(e)}")
+            logger.error(f"Error consultando cartera por línea (Saint): {str(e)}")
             return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
 
 
@@ -1702,4 +2036,21 @@ class DashboardBancosView(APIView):
             return resp
         except Exception as e:
             logger.error(f"Error consultando dashboard bancos en Saint: {str(e)}")
+            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+
+
+class DashboardTesoreriaView(APIView):
+    """Dashboard de tesorería directo a SQL Server (SAACXP + SAFACT)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        año = int(request.query_params.get("año") or request.query_params.get("anio") or datetime.now().year)
+        mes = request.query_params.get("mes")
+        mes_filtro = int(mes) if str(mes).isdigit() else None
+        try:
+            resp = Response(_tesoreria_cacheada(año, mes_filtro))
+            resp["Cache-Control"] = "private, max-age=60"
+            return resp
+        except Exception as e:
+            logger.error(f"Error consultando dashboard tesorería en Saint: {str(e)}")
             return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
