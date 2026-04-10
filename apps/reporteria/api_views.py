@@ -728,7 +728,36 @@ def _pick_column(columns: set[str], candidates: tuple[str, ...], label: str):
     raise RuntimeError(f"No se encontró columna requerida '{label}'. Candidatas: {', '.join(candidates)}")
 
 
-def _consultar_tesoreria_dashboard(anio, mes_filtro=None):
+def _clasificar_tipo_proveedor(nombre_proveedor: str) -> str:
+    n = (nombre_proveedor or "").strip()
+    if not n:
+        return "proveedores"
+    n_norm = unicodedata.normalize("NFKD", n).encode("ascii", "ignore").decode("ascii").lower()
+    n_norm = re.sub(r"\s+", " ", n_norm).strip()
+    bancario_keywords = (
+        "banco",
+        "bancolombia",
+        "davivienda",
+        "bbva",
+        "occidente",
+        "bogota",
+        "popular",
+        "colpatria",
+        "av villas",
+        "sudameris",
+        "itau",
+        "pichincha",
+        "leasing",
+        "credicorp",
+        "fiduciaria",
+    )
+    return "bancario" if any(k in n_norm for k in bancario_keywords) else "proveedores"
+
+
+def _consultar_tesoreria_dashboard(anio, mes_filtro=None, tipo_proveedor="todos"):
+    tipo = (tipo_proveedor or "todos").strip().lower()
+    if tipo not in ("todos", "bancario", "proveedores"):
+        tipo = "todos"
     db = _db_tesoreria(anio)
     db_safe = _safe_db_name(db)
     conn = _saint_connect(db)
@@ -768,68 +797,102 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None):
                     cxp_prov=_safe_ident(prov_col),
                 )
 
-        sql_cxp_edad = """
+        sql_cxp_detalle = """
         SELECT
-            CASE
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) <= 0 THEN 'Por vencer'
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 1 AND 30 THEN '1-30 días'
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 31 AND 60 THEN '31-60 días'
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 61 AND 90 THEN '61-90 días'
-                ELSE '+90 días'
-            END AS tramo,
-            SUM(ISNULL(cx.{saldo}, 0)) AS saldo
-        FROM [{db}].dbo.SAACXP cx
-        WHERE {where_sql}
-          AND ISNULL(cx.{saldo}, 0) > 0
-        GROUP BY
-            CASE
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) <= 0 THEN 'Por vencer'
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 1 AND 30 THEN '1-30 días'
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 31 AND 60 THEN '31-60 días'
-                WHEN DATEDIFF(day, cx.{fecha_v}, CAST(GETDATE() AS date)) BETWEEN 61 AND 90 THEN '61-90 días'
-                ELSE '+90 días'
-            END
-        """.format(
-            db=db_safe,
-            where_sql=where_cxp_sql,
-            saldo=_safe_ident(saldo_col),
-            fecha_v=_safe_ident(fecha_v_col),
-        )
-        cursor.execute(sql_cxp_edad, params_cxp)
-        cxp_por_edad = [{"tramo": r.tramo, "saldo": float(r.saldo or 0)} for r in cursor.fetchall()]
-
-        sql_proximos = """
-        SELECT TOP 100
             {prov_name} AS proveedor,
             ISNULL(CONVERT(varchar(100), cx.{doc_col}), '') AS documento,
-            CONVERT(varchar, cx.{fecha_v}, 23) AS fecha_vencimiento,
+            cx.{fecha_col} AS fecha_emision,
+            cx.{fecha_v} AS fecha_vencimiento,
             ISNULL(cx.{saldo}, 0) AS saldo,
-            DATEDIFF(day, CAST(GETDATE() AS date), cx.{fecha_v}) AS dias_para_vencer
+            ISNULL(cx.{pagos_col}, 0) AS pagos,
+            ISNULL(cx.{total_col}, 0) AS monto_total
         FROM [{db}].dbo.SAACXP cx
         {prov_join}
         WHERE {where_sql}
           AND ISNULL(cx.{saldo}, 0) > 0
-          AND cx.{fecha_v} BETWEEN CAST(GETDATE() AS date) AND DATEADD(day, 60, CAST(GETDATE() AS date))
-        ORDER BY cx.{fecha_v} ASC
         """.format(
             db=db_safe,
             prov_name=prov_name_sql,
             prov_join=prov_join,
             where_sql=where_cxp_sql,
-            saldo=_safe_ident(saldo_col),
-            fecha_v=_safe_ident(fecha_v_col),
             doc_col=_safe_ident(doc_col),
+            fecha_col=_safe_ident(fecha_col),
+            fecha_v=_safe_ident(fecha_v_col),
+            saldo=_safe_ident(saldo_col),
+            pagos_col=_safe_ident(pagos_col),
+            total_col=_safe_ident(total_col),
         )
-        cursor.execute(sql_proximos, params_cxp)
+        cursor.execute(sql_cxp_detalle, params_cxp)
+
+        hoy = timezone.localdate()
+        detalle_cxp = []
+        for r in cursor.fetchall():
+            proveedor = (r.proveedor or "Sin Proveedor").strip() or "Sin Proveedor"
+            tipo_r = _clasificar_tipo_proveedor(proveedor)
+            if tipo != "todos" and tipo_r != tipo:
+                continue
+            fecha_venc = r.fecha_vencimiento
+            if isinstance(fecha_venc, datetime):
+                fecha_venc = fecha_venc.date()
+            fecha_emi = r.fecha_emision
+            if isinstance(fecha_emi, datetime):
+                fecha_emi = fecha_emi.date()
+            saldo_val = float(r.saldo or 0)
+            pagos_val = float(r.pagos or 0)
+            total_val = float(r.monto_total or 0)
+            egreso_real = pagos_val if pagos_val > 0 else max(total_val - saldo_val, 0)
+            dias_venc = (hoy - fecha_venc).days if isinstance(fecha_venc, date) else 0
+            dias_para_vencer = (fecha_venc - hoy).days if isinstance(fecha_venc, date) else 0
+            detalle_cxp.append(
+                {
+                    "proveedor": proveedor,
+                    "tipo_proveedor": tipo_r,
+                    "documento": r.documento or "",
+                    "fecha_emision": str(fecha_emi) if fecha_emi else None,
+                    "mes_emision": int(fecha_emi.month) if isinstance(fecha_emi, date) else None,
+                    "fecha_vencimiento": str(fecha_venc) if fecha_venc else None,
+                    "saldo": saldo_val,
+                    "egreso_real": egreso_real,
+                    "dias_vencido": dias_venc,
+                    "dias_para_vencer": dias_para_vencer,
+                }
+            )
+
+        bucket_edad = {
+            "Por vencer": 0.0,
+            "1-30 días": 0.0,
+            "31-60 días": 0.0,
+            "61-90 días": 0.0,
+            "+90 días": 0.0,
+        }
+        for item in detalle_cxp:
+            dv = int(item["dias_vencido"] or 0)
+            if dv <= 0:
+                tramo = "Por vencer"
+            elif dv <= 30:
+                tramo = "1-30 días"
+            elif dv <= 60:
+                tramo = "31-60 días"
+            elif dv <= 90:
+                tramo = "61-90 días"
+            else:
+                tramo = "+90 días"
+            bucket_edad[tramo] += float(item["saldo"] or 0)
+        cxp_por_edad = [{"tramo": k, "saldo": round(v, 2)} for k, v in bucket_edad.items()]
+
         proximos_pagos = [
             {
-                "proveedor": r.proveedor or "Sin Proveedor",
-                "documento": r.documento or "",
-                "fecha_vencimiento": r.fecha_vencimiento,
-                "saldo": float(r.saldo or 0),
-                "dias_para_vencer": int(r.dias_para_vencer or 0),
+                "proveedor": x["proveedor"],
+                "tipo_proveedor": x["tipo_proveedor"],
+                "documento": x["documento"],
+                "fecha_vencimiento": x["fecha_vencimiento"],
+                "saldo": round(float(x["saldo"] or 0), 2),
+                "dias_para_vencer": int(x["dias_para_vencer"] or 0),
             }
-            for r in cursor.fetchall()
+            for x in sorted(
+                [d for d in detalle_cxp if 0 <= int(d.get("dias_para_vencer") or 0) <= 60],
+                key=lambda z: int(z.get("dias_para_vencer") or 99999),
+            )[:100]
         ]
 
         sql_ingresos = """
@@ -855,33 +918,12 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None):
         cursor.execute(sql_ingresos, params_ingresos)
         ingresos_por_mes = [{"mes": _mes_nombre(int(r.mes_num)), "mes_num": int(r.mes_num), "ingresos": float(r.ingresos or 0)} for r in cursor.fetchall()]
 
-        sql_egresos = """
-        SELECT
-            MONTH(cx.{fecha_col}) AS mes_num,
-            SUM(
-                CASE
-                    WHEN ISNULL(cx.{pagos_col}, 0) > 0 THEN ISNULL(cx.{pagos_col}, 0)
-                    WHEN (ISNULL(cx.{total_col}, 0) - ISNULL(cx.{saldo_col}, 0)) > 0 THEN (ISNULL(cx.{total_col}, 0) - ISNULL(cx.{saldo_col}, 0))
-                    ELSE 0
-                END
-            ) AS egresos
-        FROM [{db}].dbo.SAACXP cx
-        WHERE YEAR(cx.{fecha_col}) = ?
-        {mes_clause}
-        GROUP BY MONTH(cx.{fecha_col})
-        ORDER BY MONTH(cx.{fecha_col})
-        """.format(
-            db=db_safe,
-            fecha_col=_safe_ident(fecha_col),
-            pagos_col=_safe_ident(pagos_col),
-            total_col=_safe_ident(total_col),
-            saldo_col=_safe_ident(saldo_col),
-            mes_clause=f"AND MONTH(cx.{_safe_ident(fecha_col)}) = ?" if mes_filtro else "",
-        )
-        params_egresos = [anio] + ([mes_filtro] if mes_filtro else [])
-        cursor.execute(sql_egresos, params_egresos)
-        egresos_rows = cursor.fetchall()
-        egresos_por_mes = {int(r.mes_num): float(r.egresos or 0) for r in egresos_rows}
+        egresos_por_mes: dict[int, float] = defaultdict(float)
+        for item in detalle_cxp:
+            mes_num = item.get("mes_emision")
+            if not isinstance(mes_num, int):
+                continue
+            egresos_por_mes[mes_num] += float(item.get("egreso_real") or 0)
 
         flujo_por_mes = []
         for item in ingresos_por_mes:
@@ -898,15 +940,16 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None):
                 }
             )
 
-        total_cxp = sum(x["saldo"] for x in cxp_por_edad)
-        pagos_7 = sum(x["saldo"] for x in proximos_pagos if 0 <= int(x.get("dias_para_vencer") or 0) <= 7)
-        pagos_30 = sum(x["saldo"] for x in proximos_pagos if 0 <= int(x.get("dias_para_vencer") or 0) <= 30)
+        total_cxp = sum(float(x.get("saldo") or 0) for x in detalle_cxp)
+        pagos_7 = sum(float(x.get("saldo") or 0) for x in proximos_pagos if 0 <= int(x.get("dias_para_vencer") or 0) <= 7)
+        pagos_30 = sum(float(x.get("saldo") or 0) for x in proximos_pagos if 0 <= int(x.get("dias_para_vencer") or 0) <= 30)
         total_ingresos = sum(x["ingresos"] for x in ingresos_por_mes)
         total_egresos = sum(x["egresos"] for x in flujo_por_mes)
 
         return {
             "año": int(anio),
             "mes": int(mes_filtro) if mes_filtro else None,
+            "tipo_proveedor": tipo,
             "kpis": {
                 "cxp_total": round(total_cxp, 2),
                 "cxp_total_fmt": _monto_corto(total_cxp),
@@ -932,8 +975,8 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None):
         conn.close()
 
 
-def _tesoreria_cacheada(anio, mes_filtro=None):
-    key_raw = f"{anio}|{mes_filtro or ''}"
+def _tesoreria_cacheada(anio, mes_filtro=None, tipo_proveedor="todos"):
+    key_raw = f"{anio}|{mes_filtro or ''}|{tipo_proveedor or 'todos'}"
     key = f"tesoreria:dashboard:{hashlib.md5(key_raw.encode()).hexdigest()}"
     cached = _cache_get_safe(key)
     if cached is not None:
@@ -941,7 +984,7 @@ def _tesoreria_cacheada(anio, mes_filtro=None):
     with _key_lock(key):
         cached = _cache_get_safe(key)
         if cached is None:
-            cached = _consultar_tesoreria_dashboard(anio, mes_filtro)
+            cached = _consultar_tesoreria_dashboard(anio, mes_filtro, tipo_proveedor)
             _cache_set_safe(key, cached, TESORERIA_CACHE_TTL)
     return cached
 
@@ -2046,9 +2089,10 @@ class DashboardTesoreriaView(APIView):
     def get(self, request):
         año = int(request.query_params.get("año") or request.query_params.get("anio") or datetime.now().year)
         mes = request.query_params.get("mes")
+        tipo_proveedor = (request.query_params.get("tipo_proveedor") or "todos").strip().lower()
         mes_filtro = int(mes) if str(mes).isdigit() else None
         try:
-            resp = Response(_tesoreria_cacheada(año, mes_filtro))
+            resp = Response(_tesoreria_cacheada(año, mes_filtro, tipo_proveedor))
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
