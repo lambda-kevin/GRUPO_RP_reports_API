@@ -6,7 +6,7 @@ import threading
 import unicodedata
 import re
 from decimal import Decimal
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from collections import defaultdict
 
 from django.db.models import Count, Q, Sum
@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 from rest_framework.generics import ListAPIView
 import pyodbc
 
-from apps.reporteria.models import LogEnvio, MetaSincronizacion, SnapBancos, AnalisisCarteraIA
+from apps.reporteria.models import LogEnvio, MetaSincronizacion, SnapBancos, SnapCartera, AnalisisCarteraIA
 from .serializers import LogEnvioSerializer, MetaSincronizacionSerializer, SnapBancosSerializer
 
 logger = logging.getLogger(__name__)
@@ -295,6 +295,99 @@ def _mapa_ciudad_departamento_db(db_name: str) -> dict[str, str]:
         conn.close()
 
 
+# ─── Grupos Empresariales ─────────────────────────────────────────────────────
+_GRUPO_PESO = {
+    'Grupo Zentria':     1,
+    'Grupo SURA':        2,
+    'Grupo Quirónsalud': 3,
+    'Grupo AUNA':        4,
+    'Otros':             99,
+}
+
+def _normalizar_nombre_grupo(nombre: str) -> str:
+    """Normaliza nombre de cliente para lookup en grupos empresariales.
+    Quita tildes, convierte a mayúsculas, elimina puntos y colapsa espacios.
+    """
+    s = unicodedata.normalize('NFKD', (nombre or '').upper().strip())
+    s = ''.join(c for c in s if not unicodedata.combining(c))
+    s = s.replace('. ', '').replace('.', '')
+    return re.sub(r'\s+', ' ', s).strip()
+
+_GRUPOS_EMPRESARIALES: dict[str, str] = {
+    # Grupo Zentria
+    'AVIDANTI SAS':                                   'Grupo Zentria',
+    'ANGIOGRAFIA DE COLOMBIA SAS':                    'Grupo Zentria',
+    'CLINICA AVIDANTI ARMENIA SAS':                   'Grupo Zentria',
+    'CLINICA BLAS DE LEZO SAS':                       'Grupo Zentria',
+    'CLINICA CHIA SAS':                               'Grupo Zentria',
+    'CLINICA LA MILAGROSA SA':                        'Grupo Zentria',
+    'CLINICA MEDIESP SAS':                            'Grupo Zentria',
+    'DIACOR SOACHA ZONA FRANCA SAS':                  'Grupo Zentria',
+    'INVERCLINICAS SAS':                              'Grupo Zentria',
+    'ONCOLOGOS DEL OCCIDENTE SAS':                    'Grupo Zentria',
+    'ORGANIZACION CLINICA GENERAL DEL NORTE SA':      'Grupo Zentria',
+    'SOCIEDAD SAN JOSE DE TORICES SAS':               'Grupo Zentria',
+    # Grupo SURA
+    'EPS SURAMERICANA SA':                            'Grupo SURA',
+    'SEGUROS DE RIESGOS LABORALES SURAMERICANA SA':   'Grupo SURA',
+    'SEGUROS DE VIDA SURAMERICANA SA':                'Grupo SURA',
+    'SEGUROS GENERALES SURAMERICANA SA':              'Grupo SURA',
+    'SERVICIOS DE SALUD IPS SURAMERICANA SA':         'Grupo SURA',
+    # Grupo Quirónsalud
+    'CLINICA IMBANACO SAS':                           'Grupo Quirónsalud',
+    'CLINICA MEDELLIN SAS':                           'Grupo Quirónsalud',
+    'INVERSIONES MEDICAS DE ANTIOQUIA SA':            'Grupo Quirónsalud',
+    'CENTRO ONCOLOGICO DE ANTIOQUIA SA':              'Grupo Quirónsalud',
+    'CLINICA OFTALMOLOGICA DE ANTIOQUIA SA':          'Grupo Quirónsalud',
+    'FUNDACION COLOMBIANA DE CANCEROLOGIA CLINICA VIDA': 'Grupo Quirónsalud',
+    # Grupo AUNA
+    'PROMOTORA MEDICA LAS AMERICAS SA':               'Grupo AUNA',
+    'CLINICA PORTO AZUL SA':                          'Grupo AUNA',
+    'ONCOMEDICA SAS':                                 'Grupo AUNA',
+}
+
+def _asignar_grupo_empresarial(nombre: str) -> str:
+    return _GRUPOS_EMPRESARIALES.get(_normalizar_nombre_grupo(nombre), 'Otros')
+
+
+def _ventas_por_nit_cacheado(anio: int) -> dict[str, float]:
+    """
+    Ventas netas (TipoFac='A', MtoTotal) por NIT desde SAFACT para el año dado.
+    Cacheado en Redis 1 hora. Fuente: Saint SQL Server exclusivamente.
+    """
+    key = f"ventas:por_nit:{anio}"
+    resultado = _cache_get_safe(key)
+    if resultado is not None:
+        return resultado
+    try:
+        db = _db_bancos(anio)
+        db_safe = _safe_db_name(db)
+        sql = """
+        SELECT
+            ISNULL(RTRIM(CL.ID3), '') AS nit,
+            SUM(ISNULL(f.MtoTotal, 0))  AS ventas_netas
+        FROM [{db}].dbo.SAFACT f
+        JOIN [{db}].dbo.SACLIE CL ON f.CodClie = CL.CodClie
+        WHERE YEAR(f.FechaE) = ?
+          AND f.TipoFac = 'A'
+          AND ISNULL(RTRIM(CL.ID3), '') != ''
+        GROUP BY CL.ID3
+        """.format(db=db_safe)
+        conn = _saint_connect(db)
+        try:
+            cursor = conn.cursor()
+            cursor.execute(sql, [anio])
+            resultado = {(r.nit or '').strip(): float(r.ventas_netas or 0) for r in cursor.fetchall()}
+        finally:
+            conn.close()
+        logger.info("_ventas_por_nit_cacheado(%d): %d NITs desde Saint/%s", anio, len(resultado), db)
+    except Exception as exc:
+        logger.warning("_ventas_por_nit_cacheado(%d) fallo: %s", anio, exc)
+        resultado = {}
+    _cache_set_safe(key, resultado, 3600)
+    return resultado
+
+
 # ─── Clasificación de clientes por perfil ────────────────────────────────────
 _DISTRIBUIDORES_CONVENIO = {'IN05', 'I029', 'I032', 'I035'}
 _PERFIL_PESO = {
@@ -324,7 +417,7 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
         ISNULL(CL.ID3, '') AS nit,
         ISNULL(CL.Descrip, '') AS cliente,
         ISNULL(CID.Descrip, 'Sin Ciudad') AS ciudad,
-        ISNULL(VD.Descrip, 'Sin Vendedor') AS vendedor,
+        ISNULL(VD.Descrip, 'Sin Línea') AS vendedor,
         ISNULL(RTRIM(TR.CodVend), '') AS cod_vend,
         ISNULL(VD.Clase, 'Sin Línea') AS linea,
         ISNULL(RTRIM(CL.CodConv), '') AS convenio,
@@ -369,7 +462,7 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
             total = float(row.total or 0)
             convenio = (row.convenio or "").strip()
             cod_vend = (row.cod_vend or "").strip()
-            vendedor_raw = (row.vendedor or "Sin Vendedor").strip()
+            vendedor_raw = (row.vendedor or "Sin Línea").strip()
             perfil = _asignar_perfil(convenio, cod_vend, row.es_credito)
             data.append(
                 {
@@ -402,15 +495,80 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
         conn.close()
 
 
+def _cartera_desde_snapshot(fecha_hasta):
+    """
+    Lee SnapCartera de PostgreSQL (escrito por ETLCartera). Retorna lista en el
+    mismo formato que _consultar_cartera_saint, o None si no hay snapshot en los
+    últimos 7 días para la fecha pedida.
+    """
+    try:
+        snap_fecha = (
+            SnapCartera.objects
+            .filter(fecha_corte__lte=fecha_hasta,
+                    fecha_corte__gte=fecha_hasta - timedelta(days=7))
+            .order_by('-fecha_corte')
+            .values_list('fecha_corte', flat=True)
+            .first()
+        )
+        if not snap_fecha:
+            return None
+
+        rows = list(
+            SnapCartera.objects
+            .filter(fecha_corte=snap_fecha)
+            .order_by('-total_deuda')
+            .values(
+                'cliente_nit', 'cliente_nombre', 'ciudad', 'vendedor', 'linea',
+                'vigente', 'dias_1_30', 'dias_31_60', 'dias_61_90', 'dias_91_180',
+                'mas_180_dias', 'total_deuda', 'ultima_factura',
+                'proxima_fecha_vencimiento', 'responsable_cobro', 'dias_mora_max',
+            )
+        )
+        if not rows:
+            return None
+
+        result = []
+        for r in rows:
+            ciudad = (r['ciudad'] or 'Sin Ciudad').strip() or 'Sin Ciudad'
+            result.append({
+                'fecha_corte': str(snap_fecha),
+                'cliente_nit': r['cliente_nit'],
+                'cliente_nombre': r['cliente_nombre'],
+                'ciudad': ciudad,
+                'departamento': _CIUDAD_DEPARTAMENTO.get(ciudad, ''),
+                'cod_vend': '',
+                'vendedor': r['vendedor'] or 'Sin Línea',
+                'linea': r['linea'] or '',
+                'convenio': '',
+                'perfil_cliente': 'Cliente General',
+                'vigente': float(r['vigente'] or 0),
+                'dias_1_30': float(r['dias_1_30'] or 0),
+                'dias_31_60': float(r['dias_31_60'] or 0),
+                'dias_61_90': float(r['dias_61_90'] or 0),
+                'dias_91_180': float(r['dias_91_180'] or 0),
+                'mas_180_dias': float(r['mas_180_dias'] or 0),
+                'total_deuda': float(r['total_deuda'] or 0),
+                'ultima_factura': str(r['ultima_factura']) if r['ultima_factura'] else None,
+                'proxima_fecha_vencimiento': str(r['proxima_fecha_vencimiento']) if r['proxima_fecha_vencimiento'] else None,
+                'responsable_cobro': r['responsable_cobro'] or 'Cartera',
+                'dias_mora_max': int(r['dias_mora_max'] or 0),
+                'fuente_db': 'snapshot',
+            })
+        logger.info("Cartera servida desde SnapCartera (PostgreSQL): %d clientes, corte %s", len(result), snap_fecha)
+        return result
+    except Exception as exc:
+        logger.warning("SnapCartera no disponible, fallback a Saint: %s", exc)
+        return None
+
+
 def _cartera_cacheada(fecha_hasta, fecha_desde):
     key_raw = f"{fecha_hasta.isoformat()}|{fecha_desde.isoformat()}"
     key = f"cartera:lista:{hashlib.md5(key_raw.encode()).hexdigest()}"
     resultado = _cache_get_safe(key)
     if resultado is not None:
         return resultado
-    # Acquire per-key lock so only one thread queries Saint for the same key
     with _key_lock(key):
-        resultado = _cache_get_safe(key)  # double-check after lock
+        resultado = _cache_get_safe(key)
         if resultado is None:
             resultado = _consultar_cartera_saint(fecha_hasta, fecha_desde)
             _cache_set_safe(key, resultado, CARTERA_CACHE_TTL)
@@ -518,7 +676,7 @@ def _consultar_bancos_dashboard(anio, mes_filtro=None, ciudad_filtro=None, vende
         where.append("ISNULL(cid.Descrip, 'Sin Identificar') = ?")
         params.append(ciudad_filtro)
     if vendedor_filtro:
-        where.append("ISNULL(vd.Descrip, 'Sin Vendedor') = ?")
+        where.append("ISNULL(vd.Descrip, 'Sin Línea') = ?")
         params.append(vendedor_filtro)
     where_sql = " AND ".join(where)
 
@@ -601,7 +759,7 @@ def _consultar_bancos_dashboard(anio, mes_filtro=None, ciudad_filtro=None, vende
         ciudades = [r.ciudad for r in cursor.fetchall()]
 
         sql_vendedores = """
-        SELECT DISTINCT ISNULL(vd.Descrip, 'Sin Vendedor') AS vendedor
+        SELECT DISTINCT ISNULL(vd.Descrip, 'Sin Línea') AS vendedor
         FROM [{db}].dbo.SAFACT f
         LEFT JOIN [{db}].dbo.SACLIE cl ON f.CodClie = cl.CodClie
         LEFT JOIN [{db}].dbo.SAVEND vd ON cl.CodVend = vd.CodVend
@@ -769,7 +927,8 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None, tipo_proveedor="todos"
         fecha_v_col = _pick_column(cols_cxp, ("FechaV", "FechaVen"), "fecha vencimiento CxP")
         total_col = _pick_column(cols_cxp, ("MtoTotal", "Monto", "Total"), "monto total CxP")
         saldo_col = _pick_column(cols_cxp, ("Saldo", "SaldoAct", "MtoSaldo"), "saldo CxP")
-        pagos_col = _pick_column(cols_cxp, ("MtoPagos", "MtoPago"), "pagos CxP")
+        _pagos_col_name = next((c for c in ("MtoPagos", "MtoPago") if c in cols_cxp), None)
+        pagos_sql_expr = f"ISNULL(cx.{_safe_ident(_pagos_col_name)}, 0)" if _pagos_col_name else "0"
         prov_col = _pick_column(cols_cxp, ("CodProv", "CodProve", "CodTer"), "código proveedor")
         doc_col = _pick_column(cols_cxp, ("NumeroD", "NumDoc"), "documento CxP")
 
@@ -804,7 +963,7 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None, tipo_proveedor="todos"
             cx.{fecha_col} AS fecha_emision,
             cx.{fecha_v} AS fecha_vencimiento,
             ISNULL(cx.{saldo}, 0) AS saldo,
-            ISNULL(cx.{pagos_col}, 0) AS pagos,
+            {pagos_expr} AS pagos,
             ISNULL(cx.{total_col}, 0) AS monto_total
         FROM [{db}].dbo.SAACXP cx
         {prov_join}
@@ -819,7 +978,7 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None, tipo_proveedor="todos"
             fecha_col=_safe_ident(fecha_col),
             fecha_v=_safe_ident(fecha_v_col),
             saldo=_safe_ident(saldo_col),
-            pagos_col=_safe_ident(pagos_col),
+            pagos_expr=pagos_sql_expr,
             total_col=_safe_ident(total_col),
         )
         cursor.execute(sql_cxp_detalle, params_cxp)
@@ -1116,6 +1275,27 @@ class DashboardResumenView(APIView):
                         for c in top_criticos
                     ],
                 }
+                # ── Grupos empresariales (concentración por grupo) ──
+                try:
+                    by_grupo_dash: dict = defaultdict(list)
+                    for c in cartera:
+                        g = _asignar_grupo_empresarial(c.get("cliente_nombre", ""))
+                        by_grupo_dash[g].append(c)
+                    grupos_dash = []
+                    for g, cs in by_grupo_dash.items():
+                        td = sum(_f("total_deuda", c) for c in cs)
+                        m90 = sum(_f("dias_91_180", c) + _f("mas_180_dias", c) for c in cs)
+                        grupos_dash.append({
+                            "grupo": g,
+                            "peso": _GRUPO_PESO.get(g, 99),
+                            "clientes_count": len(cs),
+                            "total_deuda": round(td, 2),
+                            "mora_90": round(m90, 2),
+                            "porcentaje": round(td / total_cartera * 100, 1) if total_cartera > 0 else 0,
+                        })
+                    cartera_data["grupos_cartera"] = sorted(grupos_dash, key=lambda x: x["total_deuda"], reverse=True)
+                except Exception:
+                    cartera_data["grupos_cartera"] = []
         except Exception as exc:
             logger.warning(f"No se pudo cargar cartera en DashboardResumen: {exc}")
 
@@ -1131,6 +1311,16 @@ class DashboardResumenView(APIView):
                 saint_ok = False
             _cache_set_safe(saint_ping_key, saint_ok, 30)
 
+        # ── Redis connectivity ──
+        redis_ok = False
+        try:
+            from django_redis import get_redis_connection
+            _rc = get_redis_connection("default")
+            _rc.ping()
+            redis_ok = True
+        except Exception:
+            pass
+
         # ── Pipelines ──
         pipelines = [
             {
@@ -1138,7 +1328,13 @@ class DashboardResumenView(APIView):
                 "estado": "ok" if saint_ok else "error",
                 "nivel": "ok" if saint_ok else "error",
                 "ultima_ejecucion": None,
-            }
+            },
+            {
+                "nombre": "Caché Redis",
+                "estado": "ok" if redis_ok else "error",
+                "nivel": "ok" if redis_ok else "error",
+                "ultima_ejecucion": None,
+            },
         ]
         for nombre, palabras in [("ETL Bancos", ["bancos"]), ("ETL Cartera", ["cartera"])]:
             q = Q()
@@ -1413,7 +1609,7 @@ class CarteraProximosVencimientosView(APIView):
                 CONVERT(varchar, TR.FechaV, 23)   AS fecha_vencimiento,
                 TR.Saldo    AS saldo,
                 DATEDIFF(day, ?, TR.FechaV)       AS dias_para_vencer,
-                ISNULL(VD.Descrip, 'Sin Vendedor') AS vendedor
+                ISNULL(VD.Descrip, 'Sin Línea') AS vendedor
             FROM [{db}].dbo.SAACXC TR
             JOIN  [{db}].dbo.SACLIE CL ON TR.CodClie  = CL.CodClie
             LEFT JOIN [{db}].dbo.SAVEND VD ON TR.CodVend = VD.CodVend
@@ -1599,32 +1795,50 @@ Usa formato HTML limpio con <h3>, <p>, <ul>, <li>. Usa colores: #c0392b (crític
 
 class CarteraGruposView(APIView):
     """
-    GET /api/cartera/grupos/
-    Retorna cartera agrupada por perfil de cliente (Distribuidor, Cliente Institucional,
-    Cliente General, Consumidor Final) con KPIs macro y detalle micro por cliente.
+    GET /api/cartera/grupos/?fecha=YYYY-MM-DD&anio_ventas=YYYY
+    Cartera por Grupo Empresarial (Zentria, SURA, Quirónsalud, AUNA, Otros)
+    con Pareto de concentración y métricas de rentabilidad (cartera/ventas).
+    Fuente exclusiva: Saint SQL Server (192.168.0.1).
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        fecha = request.query_params.get('fecha')
+        fecha      = request.query_params.get('fecha')
         fecha_desde = request.query_params.get('fecha_desde')
         fecha_hasta = request.query_params.get('fecha_hasta')
+        anio_ventas = int(request.query_params.get('anio_ventas', timezone.localdate().year))
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
+
+            # ── 1. Cartera desde Saint (vía caché Redis) ──────────────────────
             cartera = _consolidar_por_cliente(_cartera_cacheada(fh, fd))
 
-            by_perfil: dict = defaultdict(list)
+            # ── 2. Ventas netas por NIT desde SAFACT (Saint, cacheado) ────────
+            ventas_por_nit: dict[str, float] = _ventas_por_nit_cacheado(anio_ventas)
+            total_ventas = sum(ventas_por_nit.values())
+
+            # ── 3. Asignar grupo y agrupar ────────────────────────────────────
+            by_grupo: dict = defaultdict(list)
             for c in cartera:
-                perfil = c.get("perfil_cliente") or "Cliente General"
-                by_perfil[perfil].append(c)
+                grupo = _asignar_grupo_empresarial(c.get("cliente_nombre", ""))
+                by_grupo[grupo].append(c)
 
             total_general = sum(float(c.get("total_deuda") or 0) for c in cartera)
+
+            # ── 4. Construir grupos ordenados por deuda desc (para Pareto) ────
+            grupos_por_deuda = sorted(
+                by_grupo.keys(),
+                key=lambda g: sum(float(x.get("total_deuda") or 0) for x in by_grupo[g]),
+                reverse=True,
+            )
+
             result = []
-            for perfil in sorted(by_perfil.keys(), key=lambda p: _PERFIL_PESO.get(p, 99)):
-                clientes = by_perfil[perfil]
+            acum_global = 0.0
+            for grupo in grupos_por_deuda:
+                clientes = by_grupo[grupo]
                 total_deuda = sum(float(x.get("total_deuda") or 0) for x in clientes)
-                vigente = sum(float(x.get("vigente") or 0) for x in clientes)
+                vigente = sum(float(x.get("vigente")      or 0) for x in clientes)
                 d1   = sum(float(x.get("dias_1_30")   or 0) for x in clientes)
                 d31  = sum(float(x.get("dias_31_60")  or 0) for x in clientes)
                 d61  = sum(float(x.get("dias_61_90")  or 0) for x in clientes)
@@ -1632,53 +1846,111 @@ class CarteraGruposView(APIView):
                 d180 = sum(float(x.get("mas_180_dias") or 0) for x in clientes)
                 total_vencida = d1 + d31 + d61 + d91 + d180
                 mora_90 = d91 + d180
-                clientes_out = [
-                    {
-                        "cliente_nit": x.get("cliente_nit"),
+
+                ventas_grupo = sum(
+                    ventas_por_nit.get((x.get("cliente_nit") or "").strip(), 0.0)
+                    for x in clientes
+                )
+                pct_grupo = round(total_deuda / total_general * 100, 2) if total_general > 0 else 0.0
+                acum_global += pct_grupo
+                ratio_cv = round(total_deuda / ventas_grupo * 100, 1) if ventas_grupo > 0 else None
+                dias_cartera = round(total_deuda / ventas_grupo * 365) if ventas_grupo > 0 else None
+
+                # Clientes del grupo con Pareto interno (ordenados por deuda desc)
+                clientes_sorted = sorted(clientes, key=lambda r: float(r.get("total_deuda") or 0), reverse=True)
+                acum_en_grupo = 0.0
+                clientes_out = []
+                for x in clientes_sorted:
+                    nit = (x.get("cliente_nit") or "").strip()
+                    td_cli  = float(x.get("total_deuda") or 0)
+                    tv_cli  = sum(float(x.get(k) or 0) for k in ("dias_1_30", "dias_31_60", "dias_61_90", "dias_91_180", "mas_180_dias"))
+                    m90_cli = float(x.get("dias_91_180") or 0) + float(x.get("mas_180_dias") or 0)
+                    ventas_cli = ventas_por_nit.get(nit, 0.0)
+                    pct_cli_grupo = round(td_cli / total_deuda * 100, 2) if total_deuda > 0 else 0.0
+                    acum_en_grupo += pct_cli_grupo
+                    clientes_out.append({
+                        "cliente_nit":    nit,
                         "cliente_nombre": x.get("cliente_nombre"),
-                        "ciudad": x.get("ciudad") or "",
-                        "vendedor": x.get("vendedor") or "",
-                        "convenio": x.get("convenio") or "",
-                        "total_deuda": float(x.get("total_deuda") or 0),
-                        "vigente": float(x.get("vigente") or 0),
-                        "dias_1_30": float(x.get("dias_1_30") or 0),
-                        "dias_31_60": float(x.get("dias_31_60") or 0),
-                        "dias_61_90": float(x.get("dias_61_90") or 0),
-                        "dias_91_180": float(x.get("dias_91_180") or 0),
-                        "mas_180_dias": float(x.get("mas_180_dias") or 0),
-                        "total_vencida": (
-                            float(x.get("dias_1_30") or 0)
-                            + float(x.get("dias_31_60") or 0)
-                            + float(x.get("dias_61_90") or 0)
-                            + float(x.get("dias_91_180") or 0)
-                            + float(x.get("mas_180_dias") or 0)
-                        ),
-                        "mora_90": float(x.get("dias_91_180") or 0) + float(x.get("mas_180_dias") or 0),
-                        "dias_mora_max": int(x.get("dias_mora_max") or 0),
-                    }
-                    for x in sorted(clientes, key=lambda r: float(r.get("total_deuda") or 0), reverse=True)
-                ]
+                        "ciudad":         x.get("ciudad") or "",
+                        "vendedor":       x.get("vendedor") or "",
+                        "convenio":       x.get("convenio") or "",
+                        "total_deuda":    td_cli,
+                        "vigente":        float(x.get("vigente")      or 0),
+                        "dias_1_30":      float(x.get("dias_1_30")   or 0),
+                        "dias_31_60":     float(x.get("dias_31_60")  or 0),
+                        "dias_61_90":     float(x.get("dias_61_90")  or 0),
+                        "dias_91_180":    float(x.get("dias_91_180") or 0),
+                        "mas_180_dias":   float(x.get("mas_180_dias") or 0),
+                        "total_vencida":  tv_cli,
+                        "mora_90":        m90_cli,
+                        "dias_mora_max":  int(x.get("dias_mora_max") or 0),
+                        # Rentabilidad cliente
+                        "ventas_anio":          ventas_cli,
+                        "ratio_cartera_ventas": round(td_cli / ventas_cli * 100, 1) if ventas_cli > 0 else None,
+                        "dias_cartera":         int(round(td_cli / ventas_cli * 365)) if ventas_cli > 0 else None,
+                        # Pareto interno al grupo
+                        "porcentaje_en_grupo":          pct_cli_grupo,
+                        "porcentaje_acumulado_en_grupo": round(acum_en_grupo, 2),
+                    })
+
                 result.append({
-                    "perfil": perfil,
-                    "peso": _PERFIL_PESO.get(perfil, 99),
-                    "clientes_count": len(clientes),
-                    "total_deuda": total_deuda,
-                    "vigente": vigente,
-                    "dias_1_30": d1,
-                    "dias_31_60": d31,
-                    "dias_61_90": d61,
-                    "dias_91_mas": d91 + d180,
-                    "total_vencida": total_vencida,
-                    "mora_90": mora_90,
-                    "porcentaje": round(total_deuda / total_general * 100, 2) if total_general > 0 else 0,
-                    "clientes": clientes_out,
+                    "grupo":             grupo,
+                    "peso":              _GRUPO_PESO.get(grupo, 99),
+                    "clientes_count":    len(clientes),
+                    "total_deuda":       total_deuda,
+                    "vigente":           vigente,
+                    "dias_1_30":         d1,
+                    "dias_31_60":        d31,
+                    "dias_61_90":        d61,
+                    "dias_91_mas":       d91 + d180,
+                    "total_vencida":     total_vencida,
+                    "mora_90":           mora_90,
+                    "porcentaje":        pct_grupo,
+                    "porcentaje_acumulado": round(acum_global, 2),
+                    # Rentabilidad grupo
+                    "ventas_anio":          ventas_grupo,
+                    "ratio_cartera_ventas": ratio_cv,
+                    "dias_cartera":         int(dias_cartera) if dias_cartera is not None else None,
+                    "clientes":            clientes_out,
                 })
 
-            resp = Response({"fecha_corte": fh, "grupos": result, "total_general": total_general})
+            # ── 5. Pareto plano de clientes (vista micro) ─────────────────────
+            all_flat: list[dict] = []
+            for g in result:
+                for cli in g["clientes"]:
+                    all_flat.append({
+                        "grupo":               g["grupo"],
+                        "peso":                g["peso"],
+                        "cliente_nit":         cli["cliente_nit"],
+                        "cliente_nombre":      cli["cliente_nombre"],
+                        "ciudad":              cli["ciudad"],
+                        "total_deuda":         cli["total_deuda"],
+                        "mora_90":             cli["mora_90"],
+                        "total_vencida":       cli["total_vencida"],
+                        "ventas_anio":         cli["ventas_anio"],
+                        "ratio_cartera_ventas": cli["ratio_cartera_ventas"],
+                        "dias_cartera":        cli["dias_cartera"],
+                    })
+            all_flat.sort(key=lambda c: c["total_deuda"], reverse=True)
+            acum_cli = 0.0
+            for cli in all_flat:
+                pct = round(cli["total_deuda"] / total_general * 100, 2) if total_general > 0 else 0.0
+                acum_cli += pct
+                cli["porcentaje"] = pct
+                cli["porcentaje_acumulado"] = round(acum_cli, 2)
+
+            resp = Response({
+                "fecha_corte":   fh,
+                "anio_ventas":   anio_ventas,
+                "grupos":        result,            # ordenados por deuda desc (Pareto)
+                "total_general": total_general,
+                "total_ventas":  total_ventas,
+                "pareto_clientes": all_flat,        # vista micro: todos los clientes desc
+            })
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando cartera por grupos (Saint): {str(e)}")
+            logger.error("Error CarteraGruposView (Saint): %s", str(e))
             return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
 
 
