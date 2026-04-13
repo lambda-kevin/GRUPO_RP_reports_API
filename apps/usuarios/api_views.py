@@ -20,6 +20,7 @@ class CookieTokenRefreshView(TokenRefreshView):
 
     def post(self, request, *args, **kwargs):
         cookie_name = settings.SIMPLE_JWT.get("AUTH_COOKIE", "refresh_token")
+        access_cookie_name = settings.SIMPLE_JWT.get("AUTH_ACCESS_COOKIE", "access_token")
         refresh_token = request.COOKIES.get(cookie_name)
 
         if not refresh_token:
@@ -38,7 +39,22 @@ class CookieTokenRefreshView(TokenRefreshView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        return Response(serializer.validated_data, status=status.HTTP_200_OK)
+        response = Response(serializer.validated_data, status=status.HTTP_200_OK)
+        access = serializer.validated_data.get("access")
+        if access:
+            cookie_secure = settings.SIMPLE_JWT.get("AUTH_COOKIE_SECURE", not settings.DEBUG)
+            cookie_httponly = settings.SIMPLE_JWT.get("AUTH_COOKIE_HTTP_ONLY", True)
+            cookie_samesite = settings.SIMPLE_JWT.get("AUTH_COOKIE_SAMESITE", "Lax")
+            response.set_cookie(
+                access_cookie_name,
+                access,
+                max_age=int(settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds()),
+                httponly=cookie_httponly,
+                secure=cookie_secure,
+                samesite=cookie_samesite,
+                path="/",
+            )
+        return response
 
 
 class LogoutView(APIView):
@@ -46,9 +62,15 @@ class LogoutView(APIView):
 
     def post(self, request):
         cookie_name = settings.SIMPLE_JWT.get("AUTH_COOKIE", "refresh_token")
+        access_cookie_name = settings.SIMPLE_JWT.get("AUTH_ACCESS_COOKIE", "access_token")
         response = Response({"detail": "Sesión cerrada correctamente."})
         response.delete_cookie(
             cookie_name,
+            path="/",
+            samesite="Lax",
+        )
+        response.delete_cookie(
+            access_cookie_name,
             path="/",
             samesite="Lax",
         )

@@ -214,6 +214,34 @@ Tablas consultadas:
 
 La conexión usa `TrustServerCertificate=yes` y timeout de 15 s. Los resultados se cachean en Redis (600 s para cartera, 300 s para bancos).
 
+### Pipeline ETL atómico (staging → core → dw)
+
+Se incluye el comando `sync_saint_atomic` para extracción robusta por VPN y construcción idempotente en PostgreSQL:
+
+- Extracción por lotes (`fetchmany`) para tablas pesadas.
+- Reintentos con backoff exponencial para conectividad VPN/SQL Server.
+- Carga *as-is* idempotente en `staging` con `TRUNCATE`.
+- Normalización de columnas a `snake_case` en `core`.
+- Upsert en `core` con `ON CONFLICT` cuando hay PK disponible.
+- Transformación atómica a esquema analítico `dw` (dimensiones/hechos + vista de resumen).
+
+Ejemplos:
+
+```bash
+# Ejecución única con tablas por defecto:
+# EnterpriseAdmin_RP.SACLIE, EnterpriseAdmin_RP.SAOFER, CIRUGIAS.CIRUGIAS
+python manage.py sync_saint_atomic
+
+# Tablas explícitas
+python manage.py sync_saint_atomic --tables "EnterpriseAdmin_RP.SACLIE,EnterpriseAdmin_RP.SAOFER,CIRUGIAS.CIRUGIAS"
+
+# Ajuste de lotes/reintentos
+python manage.py sync_saint_atomic --chunk-size 10000 --max-retries 5 --retry-delay 8
+
+# Modo reactivo (re-ejecuta cada 300s)
+python manage.py sync_saint_atomic --watch-seconds 300
+```
+
 ---
 
 ## Comandos útiles

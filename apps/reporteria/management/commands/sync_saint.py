@@ -6,7 +6,7 @@ import pyodbc
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 from django.db import transaction
-from apps.reporteria.models import StagingCliente, StagingFactura
+from apps.saint_sync.models import StagingCliente, StagingFactura
 
 
 class Command(BaseCommand):
@@ -92,20 +92,10 @@ class Command(BaseCommand):
             with transaction.atomic():
                 for row in cursor.fetchall():
                     obj, created = StagingCliente.objects.update_or_create(
-                        codigo_cliente=row.CodClie.strip() if row.CodClie else '',
+                        cod_cliente=row.CodClie.strip() if row.CodClie else '',
                         defaults={
                             'nit': (row.ID3 or '').strip(),
                             'nombre': (row.Descrip or '').strip(),
-                            'direccion': (row.Direc1 or '').strip(),
-                            'telefono': (row.Telef or '').strip(),
-                            'email': (row.Email or '').strip(),
-                            'vendedor': (row.CodVend or '').strip(),
-                            'convenio': (row.CodConv or '').strip(),
-                            'activo': bool(row.Activo),
-                            'es_credito': bool(row.EsCredito),
-                            'limite_credito': float(row.LimiteCred or 0),
-                            'dias_credito': int(row.DiasCred or 0),
-                            'saldo_total': float(row.Saldo or 0),
                         }
                     )
                     if created:
@@ -151,24 +141,14 @@ class Command(BaseCommand):
                 
                 for row in cursor.fetchall():
                     obj, created = StagingFactura.objects.update_or_create(
-                        id_interno=int(row.NroUnico),
+                        numerod=(row.NumeroD or '').strip(),
                         defaults={
-                            'numero_factura': (row.NumeroD or '').strip(),
-                            'tipo_factura': (row.TipoFac or 'A').strip(),
-                            'codigo_cliente': (row.CodClie or '').strip(),
-                            'cliente_nit': (row.ID3 or '').strip(),
-                            'cliente_nombre': (row.Descrip or '').strip(),
-                            'fecha_emision': row.FechaE,
+                            'cod_cliente': (row.CodClie or '').strip(),
+                            'tipofac': (row.TipoFac or 'A').strip()[:1],
+                            'fecha': row.FechaE,
                             'fecha_vencimiento': row.FechaV,
-                            'valor_total': float(row.MtoTotal or 0),
-                            'valor_credito': float(row.Credito or 0),
-                            'pagos_aplicados': float(row.MtoPagos or 0),
-                            'notas_credito': float(row.MtoNCredito or 0),
-                            'notas_debito': float(row.MtoNDebito or 0),
-                            'saldo_pendiente': float(row.SaldoAct or 0),
-                            'vendedor': (row.CodVend or '').strip(),
-                            'convenio': (row.CodConv or '').strip(),
-                            'orden_compra': (row.OrdenC or '').strip(),
+                            'monto': float(row.MtoTotal or 0),
+                            'saldo': float(row.SaldoAct or 0),
                         }
                     )
                     if created:
@@ -183,7 +163,7 @@ class Command(BaseCommand):
             
             # Estadísticas
             total_saldo = StagingFactura.objects.aggregate(
-                total=models.Sum('saldo_pendiente')
+                total=models.Sum('saldo')
             )['total'] or 0
             self.stdout.write(f'    • Saldo total: ${total_saldo:,.2f}')
             

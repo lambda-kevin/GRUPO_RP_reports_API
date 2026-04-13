@@ -9,7 +9,8 @@ from django.db import transaction
 from django.db.models import Sum, Max, Q
 from datetime import date
 from decimal import Decimal
-from apps.reporteria.models import StagingFactura, StagingCliente, SnapCartera
+from apps.saint_sync.models import StagingFactura, StagingCliente
+from apps.reporteria.models import SnapCartera
 
 
 class Command(BaseCommand):
@@ -57,19 +58,19 @@ class Command(BaseCommand):
         self.stdout.write('\n💼 Consolidando por cliente...')
         
         # Obtener clientes únicos con saldo
-        clientes = StagingFactura.objects.values('codigo_cliente').distinct()
+        clientes = StagingFactura.objects.values('cod_cliente').distinct()
         
         count_created = 0
         count_updated = 0
         
         with transaction.atomic():
             for cliente_data in clientes:
-                codigo_cliente = cliente_data['codigo_cliente']
+                codigo_cliente = cliente_data['cod_cliente']
                 
                 # Obtener facturas del cliente
                 facturas = StagingFactura.objects.filter(
-                    codigo_cliente=codigo_cliente,
-                    saldo_pendiente__gt=0
+                    cod_cliente=codigo_cliente,
+                    saldo__gt=0
                 )
                 
                 if not facturas.exists():
@@ -77,14 +78,14 @@ class Command(BaseCommand):
                 
                 # Obtener info del cliente desde staging
                 try:
-                    cliente = StagingCliente.objects.get(codigo_cliente=codigo_cliente)
+                    cliente = StagingCliente.objects.get(cod_cliente=codigo_cliente)
                     cliente_nit = cliente.nit
                     cliente_nombre = cliente.nombre
                 except StagingCliente.DoesNotExist:
                     # Usar datos de la primera factura
                     primera_factura = facturas.first()
-                    cliente_nit = primera_factura.cliente_nit
-                    cliente_nombre = primera_factura.cliente_nombre
+                    cliente_nit = ""
+                    cliente_nombre = ""
                 
                 # Calcular distribución de antigüedad
                 vigente = Decimal('0')
@@ -97,7 +98,7 @@ class Command(BaseCommand):
                 
                 for factura in facturas:
                     dias_mora = (fecha_corte - factura.fecha_vencimiento).days
-                    saldo = Decimal(str(factura.saldo_pendiente))
+                    saldo = Decimal(str(factura.saldo))
                     
                     if dias_mora > dias_mora_max:
                         dias_mora_max = dias_mora
@@ -119,7 +120,7 @@ class Command(BaseCommand):
                 total_deuda = vigente + dias_1_30 + dias_31_60 + dias_61_90 + dias_91_180 + mas_180_dias
                 
                 # Última factura y próximo vencimiento
-                ultima_factura = facturas.order_by('-fecha_emision').first()
+                ultima_factura = facturas.order_by('-fecha').first()
                 proxima_vencimiento = facturas.filter(
                     fecha_vencimiento__gte=fecha_corte
                 ).order_by('fecha_vencimiento').first()
@@ -137,7 +138,7 @@ class Command(BaseCommand):
                         'dias_91_180': dias_91_180,
                         'mas_180_dias': mas_180_dias,
                         'total_deuda': total_deuda,
-                        'ultima_factura': ultima_factura.fecha_emision if ultima_factura else None,
+                        'ultima_factura': ultima_factura.fecha if ultima_factura else None,
                         'proxima_fecha_vencimiento': proxima_vencimiento.fecha_vencimiento if proxima_vencimiento else None,
                         'dias_mora_max': max(0, dias_mora_max),
                     }

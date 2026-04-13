@@ -20,6 +20,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
         response = super().post(request, *args, **kwargs)
         if response.status_code == 200:
             refresh = response.data.get("refresh")
+            access = response.data.get("access")
             if refresh:
                 jwt_settings = settings.SIMPLE_JWT
                 cookie_name = jwt_settings.get("AUTH_COOKIE", "refresh_token")
@@ -37,4 +38,19 @@ class CustomTokenObtainPairView(TokenObtainPairView):
                 )
                 # Remove refresh from response body for security
                 del response.data["refresh"]
+            if access:
+                jwt_settings = settings.SIMPLE_JWT
+                access_cookie_name = jwt_settings.get("AUTH_ACCESS_COOKIE", "access_token")
+                cookie_secure = jwt_settings.get("AUTH_COOKIE_SECURE", not settings.DEBUG)
+                cookie_httponly = jwt_settings.get("AUTH_COOKIE_HTTP_ONLY", True)
+                cookie_samesite = jwt_settings.get("AUTH_COOKIE_SAMESITE", "Lax")
+                response.set_cookie(
+                    access_cookie_name,
+                    access,
+                    max_age=int(settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"].total_seconds()),
+                    httponly=cookie_httponly,
+                    secure=cookie_secure,
+                    samesite=cookie_samesite,
+                    path="/",
+                )
         return response

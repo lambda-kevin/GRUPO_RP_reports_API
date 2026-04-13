@@ -6,6 +6,41 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+def _safe_uuid_migration_analisis_id(apps, schema_editor):
+    """
+    Evita cast directo bigint->uuid (falla en PostgreSQL).
+    Reemplaza todos los IDs existentes por UUIDs válidos.
+    """
+    if schema_editor.connection.vendor != "postgresql":
+        return
+    with schema_editor.connection.cursor() as cursor:
+        cursor.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto;")
+        cursor.execute(
+            """
+            ALTER TABLE reporteria_analisiscarteraia
+            ALTER COLUMN id DROP IDENTITY IF EXISTS
+            """
+        )
+        cursor.execute(
+            """
+            ALTER TABLE reporteria_analisiscarteraia
+            ALTER COLUMN id DROP DEFAULT
+            """
+        )
+        cursor.execute(
+            """
+            ALTER TABLE reporteria_analisiscarteraia
+            ALTER COLUMN id TYPE uuid USING gen_random_uuid()
+            """
+        )
+        cursor.execute(
+            """
+            ALTER TABLE reporteria_analisiscarteraia
+            ALTER COLUMN id SET DEFAULT gen_random_uuid()
+            """
+        )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -105,64 +140,6 @@ class Migration(migrations.Migration):
                 "ordering": ["orden", "nombre"],
             },
         ),
-        migrations.CreateModel(
-            name="StagingCliente",
-            fields=[
-                (
-                    "id",
-                    models.BigAutoField(
-                        auto_created=True,
-                        primary_key=True,
-                        serialize=False,
-                        verbose_name="ID",
-                    ),
-                ),
-                (
-                    "codigo_cliente",
-                    models.CharField(
-                        help_text="CodClie de Saint", max_length=15, unique=True
-                    ),
-                ),
-                (
-                    "nit",
-                    models.CharField(
-                        db_index=True, help_text="ID3 - NIT del cliente", max_length=25
-                    ),
-                ),
-                (
-                    "nombre",
-                    models.CharField(help_text="Descrip - Razón social", max_length=60),
-                ),
-                ("direccion", models.CharField(blank=True, max_length=60)),
-                ("telefono", models.CharField(blank=True, max_length=30)),
-                ("email", models.CharField(blank=True, max_length=60)),
-                ("vendedor", models.CharField(blank=True, max_length=10)),
-                ("convenio", models.CharField(blank=True, max_length=10)),
-                ("activo", models.BooleanField(default=True)),
-                ("es_credito", models.BooleanField(default=False)),
-                (
-                    "limite_credito",
-                    models.DecimalField(decimal_places=2, default=0, max_digits=15),
-                ),
-                ("dias_credito", models.IntegerField(default=0)),
-                (
-                    "saldo_total",
-                    models.DecimalField(
-                        decimal_places=2,
-                        default=0,
-                        help_text="Saldo acumulado del cliente",
-                        max_digits=15,
-                    ),
-                ),
-                ("fecha_sync", models.DateTimeField(auto_now=True)),
-            ],
-            options={
-                "verbose_name": "Staging Cliente",
-                "verbose_name_plural": "Staging Clientes",
-                "db_table": "staging_clientes",
-                "ordering": ["nombre"],
-            },
-        ),
         migrations.AddField(
             model_name="snapcartera",
             name="dias_mora_max",
@@ -177,6 +154,10 @@ class Migration(migrations.Migration):
             model_name="snapcartera",
             name="responsable_cobro",
             field=models.CharField(blank=True, default="", max_length=100),
+        ),
+        migrations.RunPython(
+            _safe_uuid_migration_analisis_id,
+            reverse_code=migrations.RunPython.noop,
         ),
         migrations.AlterField(
             model_name="analisiscarteraia",
@@ -242,82 +223,6 @@ class Migration(migrations.Migration):
             options={
                 "verbose_name": "Configuración de Reportes",
                 "verbose_name_plural": "Configuraciones de Reportes",
-            },
-        ),
-        migrations.CreateModel(
-            name="StagingFactura",
-            fields=[
-                (
-                    "id",
-                    models.BigAutoField(
-                        auto_created=True,
-                        primary_key=True,
-                        serialize=False,
-                        verbose_name="ID",
-                    ),
-                ),
-                (
-                    "numero_factura",
-                    models.CharField(db_index=True, help_text="NumeroD", max_length=20),
-                ),
-                (
-                    "id_interno",
-                    models.IntegerField(
-                        help_text="NroUnico - PK en Saint", unique=True
-                    ),
-                ),
-                ("tipo_factura", models.CharField(default="A", max_length=1)),
-                ("codigo_cliente", models.CharField(db_index=True, max_length=15)),
-                ("cliente_nit", models.CharField(max_length=25)),
-                ("cliente_nombre", models.CharField(max_length=60)),
-                ("fecha_emision", models.DateField()),
-                ("fecha_vencimiento", models.DateField(db_index=True)),
-                ("valor_total", models.DecimalField(decimal_places=2, max_digits=15)),
-                (
-                    "valor_credito",
-                    models.DecimalField(decimal_places=2, default=0, max_digits=15),
-                ),
-                (
-                    "pagos_aplicados",
-                    models.DecimalField(decimal_places=2, default=0, max_digits=15),
-                ),
-                (
-                    "notas_credito",
-                    models.DecimalField(decimal_places=2, default=0, max_digits=15),
-                ),
-                (
-                    "notas_debito",
-                    models.DecimalField(decimal_places=2, default=0, max_digits=15),
-                ),
-                (
-                    "saldo_pendiente",
-                    models.DecimalField(
-                        decimal_places=2, help_text="SaldoAct", max_digits=15
-                    ),
-                ),
-                ("vendedor", models.CharField(blank=True, max_length=10)),
-                ("convenio", models.CharField(blank=True, max_length=10)),
-                ("orden_compra", models.CharField(blank=True, max_length=30)),
-                ("fecha_sync", models.DateTimeField(auto_now=True)),
-            ],
-            options={
-                "verbose_name": "Staging Factura",
-                "verbose_name_plural": "Staging Facturas",
-                "db_table": "staging_facturas",
-                "ordering": ["-fecha_vencimiento"],
-                "indexes": [
-                    models.Index(
-                        fields=["codigo_cliente", "fecha_vencimiento"],
-                        name="staging_fac_codigo__37a08b_idx",
-                    ),
-                    models.Index(
-                        fields=["saldo_pendiente"],
-                        name="staging_fac_saldo_p_54bb16_idx",
-                    ),
-                    models.Index(
-                        fields=["-fecha_emision"], name="staging_fac_fecha_e_401095_idx"
-                    ),
-                ],
             },
         ),
         migrations.CreateModel(

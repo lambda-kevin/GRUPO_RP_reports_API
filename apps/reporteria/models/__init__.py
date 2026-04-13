@@ -1,7 +1,6 @@
 from .config import ConfigUmbral, ConfigVentanas, DestinatarioReporte, MetaSincronizacion
 from .logs import LogEnvio
 from .snapshots import SnapBancos, SnapCartera, AnalisisCarteraIA
-from .staging import StagingCliente, StagingFactura
 
 __all__ = [
     "ConfigUmbral",
@@ -12,6 +11,4 @@ __all__ = [
     "SnapBancos",
     "SnapCartera",
     "AnalisisCarteraIA",
-    "StagingCliente",
-    "StagingFactura",
 ]
