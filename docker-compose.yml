@@ -2,7 +2,7 @@ x-app-common: &app-common
   build:
     context: .
     dockerfile: Dockerfile
-  image: rp_dental_backend:latest
+  image: rp_backend:latest
   env_file: .env
   environment:
     POSTGRES_HOST: postgres
