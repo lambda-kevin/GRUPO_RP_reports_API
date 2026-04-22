@@ -42,8 +42,9 @@ class ETLFacturas(ETLBase):
             FROM [{db}].dbo.SAACXC TR
             JOIN  [{db}].dbo.SACLIE CL ON TR.CodClie = CL.CodClie
             LEFT JOIN [{db}].dbo.SAVEND VD ON TR.CodVend = VD.CodVend
-            WHERE TR.Saldo > 0
-              AND SUBSTRING(TR.TipoCxc,1,1) IN ('1','2','6','7')
+            WHERE TR.TipoCxc = '10'
+              AND TR.Saldo   > 0
+              AND ISNULL(RTRIM(CL.ID3), '') != ''
             """.format(db=db_safe, doc_col=doc_col)
 
             conn = _saint_connect(db)
