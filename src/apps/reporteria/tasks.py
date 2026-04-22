@@ -11,8 +11,13 @@ from django.utils import timezone
 
 from apps.reporteria.distribuidores.email import enviar_email_con_adjunto
 from apps.reporteria.distribuidores.whatsapp import enviar_whatsapp_con_retry
+from apps.reporteria.etl.asesor import ETLAsesor
 from apps.reporteria.etl.bancos import ETLBancos
 from apps.reporteria.etl.cartera import ETLCartera
+from apps.reporteria.etl.cartera_lineas import ETLCarteraLineas
+from apps.reporteria.etl.facturas import ETLFacturas
+from apps.reporteria.etl.saldo_favor import ETLSaldoFavor
+from apps.reporteria.etl.tesoreria import ETLTesoreria
 from apps.reporteria.generadores.excel import generar_excel
 from apps.reporteria.generadores.pdf import generar_pdf
 from apps.reporteria.models import DestinatarioReporte, LogEnvio, MetaSincronizacion, SnapBancos, SnapCartera
@@ -30,6 +35,31 @@ def etl_bancos(self):
 def etl_cartera(self):
     if ETLCartera().ejecutar():
         generar_reporte_cartera.delay()
+
+
+@shared_task(bind=True, queue="etl")
+def etl_cartera_lineas(self):
+    ETLCarteraLineas().ejecutar()
+
+
+@shared_task(bind=True, queue="etl")
+def etl_tesoreria(self, anio=None):
+    ETLTesoreria().ejecutar(anio=anio)
+
+
+@shared_task(bind=True, queue="etl")
+def etl_facturas(self):
+    ETLFacturas().ejecutar()
+
+
+@shared_task(bind=True, queue="etl")
+def etl_saldo_favor(self):
+    ETLSaldoFavor().ejecutar()
+
+
+@shared_task(bind=True, queue="etl")
+def etl_asesor(self):
+    ETLAsesor().ejecutar()
 
 
 def _totales_bancos(rows):

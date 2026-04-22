@@ -11,6 +11,14 @@ DOMINIOS = {
         "antigüedad", "días vencida", "90 días", "180 días", "crédito",
         "cobro", "gestión de cobro", "cliente moroso", "recuperar",
         "concentración", "pareto", "riesgo cartera", "saldo pendiente",
+        "anticipo", "anticipos", "saldo a favor", "saldo favor",
+        "asesor", "asesores", "comercial asignado",
+    ],
+    "anticipos": [
+        "anticipo", "anticipos", "saldo a favor", "saldo favor", "crédito a favor",
+    ],
+    "asesores": [
+        "asesor", "asesores", "comercial asignado", "gestor", "ejecutivo de cuenta",
     ],
     "pedidos": [
         "pedido", "cirugia", "cirugía", "paciente", "equipo", "remision",

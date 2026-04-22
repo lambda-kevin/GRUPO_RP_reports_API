@@ -1,10 +1,12 @@
+from collections import defaultdict
 from datetime import date
 
 from django.utils import timezone
 
 from apps.operativo.pedidos.models import Pedido
-from apps.reporteria.models import MetaSincronizacion
+from apps.reporteria.models import MetaSincronizacion, SnapAsesor, SnapCarteraLinea, SnapSaldoFavor
 from apps.reporteria.api.views import _cartera_cacheada, _bancos_cacheada
+from apps.reporteria.api_views import _asesor_para_linea
 
 from django.db.models import Count
 
@@ -184,6 +186,112 @@ def _bloque_pedidos():
     return "PEDIDOS:\n" + texto, "operativo_tiempo_real"
 
 
+def _bloque_anticipos():
+    """Saldos a favor (anticipos) desde SnapSaldoFavor."""
+    hoy = timezone.localdate()
+    try:
+        snap_fecha = (
+            SnapSaldoFavor.objects
+            .filter(fecha_corte__lte=hoy)
+            .order_by('-fecha_corte')
+            .values_list('fecha_corte', flat=True)
+            .first()
+        )
+        if not snap_fecha:
+            return "ANTICIPOS: Sin datos disponibles.", None
+        rows = list(
+            SnapSaldoFavor.objects
+            .filter(fecha_corte=snap_fecha)
+            .order_by('-total_saldo_favor')
+            .values('cliente_nit', 'cliente_nombre', 'total_saldo_favor', 'num_documentos')
+        )
+        if not rows:
+            return "ANTICIPOS: Sin registros.", None
+    except Exception as exc:
+        return f"ANTICIPOS: No disponible ({exc})", None
+
+    total = sum(float(r['total_saldo_favor'] or 0) for r in rows)
+    lineas = [f"Fecha de corte: {snap_fecha}"]
+    lineas.append(f"Resumen: {len(rows)} clientes con saldo a favor, total={_fmt(total)}")
+    top5 = rows[:5]
+    lineas.append("Top clientes por anticipo:")
+    for r in top5:
+        lineas.append(
+            f"  - {r['cliente_nombre']} | NIT {r['cliente_nit']} | "
+            f"anticipo={_fmt(float(r['total_saldo_favor'] or 0))} | docs={r['num_documentos']}"
+        )
+    return "ANTICIPOS (SALDO A FAVOR):\n" + "\n".join(lineas), str(snap_fecha)
+
+
+def _bloque_asesores():
+    """Cartera agrupada por asesor desde SnapAsesor + SnapCarteraLinea."""
+    hoy = timezone.localdate()
+    try:
+        snap_fecha = (
+            SnapCarteraLinea.objects
+            .filter(fecha_corte__lte=hoy)
+            .order_by('-fecha_corte')
+            .values_list('fecha_corte', flat=True)
+            .first()
+        )
+        if not snap_fecha:
+            return "ASESORES: Sin datos de cartera disponibles.", None
+
+        lineas_qs = SnapCarteraLinea.objects.filter(fecha_corte=snap_fecha)
+
+        asesores_qs = SnapAsesor.objects.filter(fecha_corte=snap_fecha)
+        if not asesores_qs.exists():
+            ultima_a = (
+                SnapAsesor.objects.order_by('-fecha_corte')
+                .values_list('fecha_corte', flat=True).first()
+            )
+            if ultima_a:
+                asesores_qs = SnapAsesor.objects.filter(fecha_corte=ultima_a)
+
+        asesor_map = {
+            a.cliente_nit: {'maxilo': a.asesor_maxilo, 'ortopedia': a.asesor_ortopedia}
+            for a in asesores_qs
+        }
+
+        buckets: dict = defaultdict(lambda: {
+            'clientes': set(), 'total_deuda': 0.0, 'mora_90': 0.0,
+        })
+        total_general = 0.0
+        for row in lineas_qs:
+            info = asesor_map.get(row.cliente_nit, {})
+            nombre = _asesor_para_linea(
+                info.get('maxilo', ''), info.get('ortopedia', ''), row.linea or ''
+            ) or 'Sin asesor asignado'
+            td   = float(row.total_deuda or 0)
+            m90  = float(row.dias_91_180 or 0) + float(row.mas_180_dias or 0)
+            buckets[nombre]['clientes'].add(row.cliente_nit)
+            buckets[nombre]['total_deuda'] += td
+            buckets[nombre]['mora_90']     += m90
+            total_general += td
+
+    except Exception as exc:
+        return f"ASESORES: No disponible ({exc})", None
+
+    lineas = [f"Fecha de corte: {snap_fecha}"]
+    top = sorted(buckets.items(), key=lambda x: -x[1]['total_deuda'])
+    for nombre, b in top:
+        if nombre == 'Sin asesor asignado':
+            continue
+        pct = b['total_deuda'] / total_general * 100 if total_general else 0
+        lineas.append(
+            f"  - {nombre}: clientes={len(b['clientes'])}, "
+            f"cartera={_fmt(b['total_deuda'])}, mora_+90d={_fmt(b['mora_90'])}, "
+            f"%total={pct:.1f}%"
+        )
+    sin_asesor = buckets.get('Sin asesor asignado')
+    if sin_asesor:
+        lineas.append(
+            f"  - Sin asesor asignado: clientes={len(sin_asesor['clientes'])}, "
+            f"cartera={_fmt(sin_asesor['total_deuda'])}"
+        )
+    return "CARTERA POR ASESOR:\n" + "\n".join(lineas), str(snap_fecha)
+
+
 def construir_contexto(dominios):
     bloques = []
     fechas = {}
@@ -199,6 +307,26 @@ def construir_contexto(dominios):
         bloques.append(bloque)
         if fecha:
             fechas["cartera"] = fecha
+        bloque_a, fecha_a = _bloque_anticipos()
+        bloques.append(bloque_a)
+        if fecha_a:
+            fechas["anticipos"] = fecha_a
+        bloque_as, fecha_as = _bloque_asesores()
+        bloques.append(bloque_as)
+        if fecha_as:
+            fechas["asesores"] = fecha_as
+
+    if "anticipos" in dominios and "cartera" not in dominios:
+        bloque_a, fecha_a = _bloque_anticipos()
+        bloques.append(bloque_a)
+        if fecha_a:
+            fechas["anticipos"] = fecha_a
+
+    if "asesores" in dominios and "cartera" not in dominios:
+        bloque_as, fecha_as = _bloque_asesores()
+        bloques.append(bloque_as)
+        if fecha_as:
+            fechas["asesores"] = fecha_as
 
     if "pedidos" in dominios:
         bloque, fecha = _bloque_pedidos()
@@ -209,14 +337,18 @@ def construir_contexto(dominios):
     if "general" in dominios or not bloques:
         bloque_b, fecha_b = _bloque_bancos()
         bloque_c, fecha_c = _bloque_cartera()
-        if bloque_b not in bloques:
-            bloques.append(bloque_b)
-        if bloque_c not in bloques:
-            bloques.append(bloque_c)
-        if fecha_b:
-            fechas["bancos"] = fecha_b
-        if fecha_c:
-            fechas["cartera"] = fecha_c
+        bloque_a, fecha_a = _bloque_anticipos()
+        bloque_as, fecha_as = _bloque_asesores()
+        for bloque, key, fecha in [
+            (bloque_b, "bancos", fecha_b),
+            (bloque_c, "cartera", fecha_c),
+            (bloque_a, "anticipos", fecha_a),
+            (bloque_as, "asesores", fecha_as),
+        ]:
+            if bloque not in bloques:
+                bloques.append(bloque)
+            if fecha:
+                fechas[key] = fecha
 
     fechas_texto = ", ".join([f"{k}={v}" for k, v in fechas.items()]) if fechas else "sin_dato"
     return "\n\n".join(bloques) + f"\n\nfecha_actualizacion_datos: {fechas_texto}"

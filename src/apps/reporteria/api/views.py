@@ -21,6 +21,9 @@ from ..api_views import (  # noqa: F401
     GruposEmpresarialesView,
     GrupoEmpresarialDetailView,
     MiembrosGrupoView,
+    SaldoFavorListView,
+    SaldoFavorClienteView,
+    CarteraPorAsesorView,
     # Helpers internos usados por agente/contexto.py y reporteria/tasks.py
     _cartera_cacheada,
     _bancos_cacheada,

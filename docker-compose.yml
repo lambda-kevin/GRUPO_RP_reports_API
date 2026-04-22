@@ -38,7 +38,7 @@ services:
       --timeout=${GUNICORN_TIMEOUT:-120}
       --access-logfile - --error-logfile -"
     ports:
-      - "${WEB_PORT:-8000}:8000"
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
     mem_limit: 768m
     mem_reservation: 384m
     healthcheck:

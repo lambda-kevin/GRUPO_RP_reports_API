@@ -1,8 +1,10 @@
 import logging
 import os
 import hashlib
+from decouple import config as _env
 import time
 import threading
+import copy
 import unicodedata
 import re
 from decimal import Decimal
@@ -20,12 +22,145 @@ from rest_framework.generics import ListAPIView
 import pyodbc
 
 from apps.reporteria.models import (
-    LogEnvio, MetaSincronizacion, SnapBancos, SnapCartera, AnalisisCarteraIA,
-    DestinatarioReporte, GrupoEmpresarial, MiembroGrupoEmpresarial,
+    LogEnvio, MetaSincronizacion, SnapAsesor, SnapBancos, SnapCartera, SnapCarteraLinea,
+    SnapFactura, SnapSaldoFavor, SnapTesoreria,
+    AnalisisCarteraIA, DestinatarioReporte, GrupoEmpresarial, MiembroGrupoEmpresarial,
 )
 from .serializers import LogEnvioSerializer, MetaSincronizacionSerializer, SnapBancosSerializer
 
 logger = logging.getLogger(__name__)
+
+
+_DEMO_TRUE_VALUES = {"1", "true", "yes", "on", "si", "sí"}
+_CARTERA_MONTO_KEYS = {
+    "vigente", "dias_1_30", "dias_31_60", "dias_61_90", "dias_91_180", "mas_180_dias",
+    "total_deuda", "dias_91_mas", "total_vencida", "mora_90", "saldo",
+}
+_TESORERIA_MONTO_KEYS = {
+    "cxp_total", "pagos_7_dias", "pagos_30_dias", "ingresos_periodo", "egresos_periodo",
+    "flujo_neto_periodo", "saldo", "ingresos", "egresos", "flujo_neto",
+}
+
+
+def _demo_mode_enabled() -> bool:
+    return bool(getattr(settings, "DEMO_MODE", False))
+
+
+def _mask_index(seed: str, modulo: int = 900) -> int:
+    h = hashlib.md5(seed.encode()).hexdigest()
+    return (int(h[:8], 16) % modulo) + 1
+
+
+def _mask_money(value, seed: str):
+    try:
+        n = float(value or 0)
+    except (TypeError, ValueError):
+        return value
+    sign = -1 if n < 0 else 1
+    idx = _mask_index(f"money:{seed}:{abs(n):.2f}", modulo=9500)
+    masked = sign * (100_000 + idx * 1_000)
+    return round(masked, 2)
+
+
+def _mask_cliente_nombre(cliente_nit: str, fallback: str = "") -> str:
+    idx = _mask_index(f"cliente:{cliente_nit or fallback}")
+    return f"Cliente {idx:03d}"
+
+
+def _mask_nit(cliente_nit: str) -> str:
+    idx = _mask_index(f"nit:{cliente_nit or ''}", modulo=9999)
+    return f"NIT-{idx:04d}"
+
+
+def _mask_proveedor_nombre(nombre: str, tipo: str = "") -> str:
+    idx = _mask_index(f"proveedor:{nombre or ''}:{tipo or ''}")
+    if (tipo or "").strip().lower() == "bancario":
+        return f"Entidad Bancaria {idx:03d}"
+    return f"EPS Anonimizada {idx:03d}"
+
+
+def _aplicar_demo_mask_cartera_items(items):
+    if not _demo_mode_enabled():
+        return items
+    masked = copy.deepcopy(items)
+    for r in masked:
+        nit_real = str(r.get("cliente_nit") or "")
+        nombre_real = str(r.get("cliente_nombre") or "")
+        r["cliente_nit"] = _mask_nit(nit_real)
+        r["cliente_nombre"] = _mask_cliente_nombre(nit_real, nombre_real)
+        for key in _CARTERA_MONTO_KEYS:
+            if key in r:
+                r[key] = _mask_money(r.get(key), f"{nit_real}:{key}")
+        lineas = r.get("lineas")
+        if isinstance(lineas, list):
+            for ln in lineas:
+                for key in _CARTERA_MONTO_KEYS:
+                    if key in ln:
+                        ln[key] = _mask_money(ln.get(key), f"{nit_real}:linea:{ln.get('cod_vend', '')}:{key}")
+    return masked
+
+
+def _aplicar_demo_mask_proximos_vencimientos(payload):
+    if not _demo_mode_enabled():
+        return payload
+    masked = copy.deepcopy(payload)
+    proximos = masked.get("proximos_vencimientos", [])
+    for row in proximos:
+        nit_real = str(row.get("cliente_nit") or "")
+        row["cliente_nit"] = _mask_nit(nit_real)
+        row["cliente"] = _mask_cliente_nombre(nit_real, str(row.get("cliente") or ""))
+        row["saldo"] = _mask_money(row.get("saldo"), f"{nit_real}:saldo:venc")
+        if row.get("num_doc"):
+            row["num_doc"] = f"DOC-{_mask_index(str(row.get('num_doc')), modulo=999999):06d}"
+    return masked
+
+
+def _aplicar_demo_mask_tesoreria(payload):
+    if not _demo_mode_enabled():
+        return payload
+    masked = copy.deepcopy(payload)
+    proximos = masked.get("proximos_pagos", [])
+    for p in proximos:
+        prov_real = str(p.get("proveedor") or "")
+        tipo = str(p.get("tipo_proveedor") or "")
+        p["proveedor"] = _mask_proveedor_nombre(prov_real, tipo)
+        if p.get("documento"):
+            p["documento"] = f"CXP-{_mask_index(str(p.get('documento')), modulo=999999):06d}"
+        p["saldo"] = _mask_money(p.get("saldo"), f"{prov_real}:saldo")
+
+    cxp_edad = masked.get("cxp_por_edad", [])
+    for item in cxp_edad:
+        item["saldo"] = _mask_money(item.get("saldo"), f"cxp_edad:{item.get('tramo')}")
+
+    ingresos = masked.get("ingresos_bancarios", [])
+    for item in ingresos:
+        item["ingresos"] = _mask_money(item.get("ingresos"), f"ingreso:{item.get('mes_num')}")
+
+    flujo = masked.get("flujo", [])
+    for item in flujo:
+        item["ingresos"] = _mask_money(item.get("ingresos"), f"flujo:i:{item.get('mes_num')}")
+        item["egresos"] = _mask_money(item.get("egresos"), f"flujo:e:{item.get('mes_num')}")
+        item["flujo_neto"] = round(float(item.get("ingresos") or 0) - float(item.get("egresos") or 0), 2)
+
+    pagos_7 = sum(float(x.get("saldo") or 0) for x in proximos if 0 <= int(x.get("dias_para_vencer") or 0) <= 7)
+    pagos_30 = sum(float(x.get("saldo") or 0) for x in proximos if 0 <= int(x.get("dias_para_vencer") or 0) <= 30)
+    cxp_total = sum(float(x.get("saldo") or 0) for x in cxp_edad)
+    ingresos_total = sum(float(x.get("ingresos") or 0) for x in ingresos)
+    egresos_total = sum(float(x.get("egresos") or 0) for x in flujo)
+    flujo_neto = ingresos_total - egresos_total
+
+    kpis = masked.get("kpis", {})
+    kpis["cxp_total"] = round(cxp_total, 2)
+    kpis["pagos_7_dias"] = round(pagos_7, 2)
+    kpis["pagos_30_dias"] = round(pagos_30, 2)
+    kpis["ingresos_periodo"] = round(ingresos_total, 2)
+    kpis["egresos_periodo"] = round(egresos_total, 2)
+    kpis["flujo_neto_periodo"] = round(flujo_neto, 2)
+    for key in _TESORERIA_MONTO_KEYS:
+        if key in kpis:
+            kpis[f"{key}_fmt"] = _monto_corto(kpis[key])
+    masked["kpis"] = kpis
+    return masked
 
 
 def _monto_corto(valor):
@@ -183,19 +318,19 @@ def _descubrir_db(tabla_objetivo, candidatas, probe_sql=None, probe_params=None)
 
 
 def _db_cartera(fecha_hasta):
-    candidatas_env = os.getenv("SAINT_CARTERA_DB_CANDIDATES", "")
+    candidatas_env = _env("SAINT_CARTERA_DB_CANDIDATES", default="")
     candidatas = [x.strip() for x in candidatas_env.split(",") if x.strip()]
     if not candidatas:
-        candidatas = ["Cierremes", "EnterpriseAdmin_RP", "EnterpriseAdminDb", "Cirugias"]
+        candidatas = ["EnterpriseAdmin_RP", "Cierremes"]
     probe_sql = "SELECT COUNT(1) FROM [{db}].dbo.SAACXC WHERE Saldo > 0 AND FechaE <= ?"
     return _descubrir_db("SAACXC", candidatas, probe_sql=probe_sql, probe_params=[fecha_hasta])
 
 
 def _db_bancos(anio):
-    candidatas_env = os.getenv("SAINT_BANKS_DB_CANDIDATES", "")
+    candidatas_env = _env("SAINT_BANKS_DB_CANDIDATES", default="")
     candidatas = [x.strip() for x in candidatas_env.split(",") if x.strip()]
     if not candidatas:
-        candidatas = ["EnterpriseAdmin_RP", "EnterpriseAdminDb", "Cierremes"]
+        candidatas = ["EnterpriseAdmin_RP", "Cierremes"]
     probe_sql = "SELECT COUNT(1) FROM [{db}].dbo.SAFACT WHERE YEAR(FechaE) = ?"
     return _descubrir_db("SAFACT", candidatas, probe_sql=probe_sql, probe_params=[anio])
 
@@ -363,7 +498,7 @@ def _grupos_empresariales_desde_db() -> tuple[dict[str, str], dict[str, int]]:
         pesos: dict[str, int] = {'Otros': 99}
         qs = (
             MiembroGrupoEmpresarial.objects
-            .filter(activo=True, grupo__activo=True)
+            .filter(grupo__activo=True)
             .select_related('grupo')
             .values('nombre_cliente', 'grupo__nombre', 'grupo__peso')
         )
@@ -544,15 +679,15 @@ def _consultar_cartera_saint(fecha_hasta, fecha_desde=date(2000, 1, 1)):
 
 def _cartera_desde_snapshot(fecha_hasta):
     """
-    Lee SnapCartera de PostgreSQL (escrito por ETLCartera). Retorna lista en el
-    mismo formato que _consultar_cartera_saint, o None si no hay snapshot en los
-    últimos 7 días para la fecha pedida.
+    Agrega SnapCarteraLinea por NIT para obtener la cartera por cliente.
+    SnapCarteraLinea tiene datos correctos (fecha_desde=2000, bucket 91-180 y +180
+    separados, vendedor por TR.CodVend). SnapCartera (sync_directo) tenía solo 1 año
+    y mas_180_dias=0 siempre — no se usa más como fuente.
     """
     try:
         snap_fecha = (
-            SnapCartera.objects
-            .filter(fecha_corte__lte=fecha_hasta,
-                    fecha_corte__gte=fecha_hasta - timedelta(days=7))
+            SnapCarteraLinea.objects
+            .filter(fecha_corte__lte=fecha_hasta)
             .order_by('-fecha_corte')
             .values_list('fecha_corte', flat=True)
             .first()
@@ -560,51 +695,77 @@ def _cartera_desde_snapshot(fecha_hasta):
         if not snap_fecha:
             return None
 
-        rows = list(
-            SnapCartera.objects
+        lineas = list(
+            SnapCarteraLinea.objects
             .filter(fecha_corte=snap_fecha)
-            .order_by('-total_deuda')
             .values(
-                'cliente_nit', 'cliente_nombre', 'ciudad', 'vendedor', 'linea',
-                'vigente', 'dias_1_30', 'dias_31_60', 'dias_61_90', 'dias_91_180',
-                'mas_180_dias', 'total_deuda', 'ultima_factura',
-                'proxima_fecha_vencimiento', 'responsable_cobro', 'dias_mora_max',
+                'cliente_nit', 'cliente_nombre', 'ciudad', 'vendedor',
+                'vigente', 'dias_1_30', 'dias_31_60', 'dias_61_90',
+                'dias_91_180', 'mas_180_dias', 'total_deuda', 'dias_mora_max',
             )
         )
-        if not rows:
+        if not lineas:
             return None
 
+        # Agrupar por NIT: sumar montos, vendedor = línea con mayor deuda
+        by_nit: dict = {}
+        for lin in lineas:
+            nit = lin['cliente_nit']
+            if nit not in by_nit:
+                by_nit[nit] = {
+                    'cliente_nombre': lin['cliente_nombre'],
+                    'ciudad': (lin['ciudad'] or 'Sin Ciudad').strip() or 'Sin Ciudad',
+                    'vendedor_max': (lin['vendedor'] or 'Sin Línea').strip(),
+                    'vendedor_max_td': float(lin['total_deuda'] or 0),
+                    'vigente': 0.0, 'dias_1_30': 0.0, 'dias_31_60': 0.0,
+                    'dias_61_90': 0.0, 'dias_91_180': 0.0, 'mas_180_dias': 0.0,
+                    'total_deuda': 0.0, 'dias_mora_max': 0,
+                }
+            agg = by_nit[nit]
+            agg['vigente']      += float(lin['vigente']      or 0)
+            agg['dias_1_30']    += float(lin['dias_1_30']    or 0)
+            agg['dias_31_60']   += float(lin['dias_31_60']   or 0)
+            agg['dias_61_90']   += float(lin['dias_61_90']   or 0)
+            agg['dias_91_180']  += float(lin['dias_91_180']  or 0)
+            agg['mas_180_dias'] += float(lin['mas_180_dias'] or 0)
+            agg['total_deuda']  += float(lin['total_deuda']  or 0)
+            agg['dias_mora_max'] = max(agg['dias_mora_max'], int(lin['dias_mora_max'] or 0))
+            td = float(lin['total_deuda'] or 0)
+            if td > agg['vendedor_max_td']:
+                agg['vendedor_max'] = (lin['vendedor'] or 'Sin Línea').strip()
+                agg['vendedor_max_td'] = td
+
         result = []
-        for r in rows:
-            ciudad = (r['ciudad'] or 'Sin Ciudad').strip() or 'Sin Ciudad'
+        for nit, agg in sorted(by_nit.items(), key=lambda x: -x[1]['total_deuda']):
+            ciudad = agg['ciudad']
             result.append({
                 'fecha_corte': str(snap_fecha),
-                'cliente_nit': r['cliente_nit'],
-                'cliente_nombre': r['cliente_nombre'],
+                'cliente_nit': nit,
+                'cliente_nombre': agg['cliente_nombre'],
                 'ciudad': ciudad,
-                'departamento': _CIUDAD_DEPARTAMENTO.get(ciudad, ''),
+                'departamento': _ciudad_a_departamento(ciudad),
                 'cod_vend': '',
-                'vendedor': r['vendedor'] or 'Sin Línea',
-                'linea': r['linea'] or '',
+                'vendedor': agg['vendedor_max'] or 'Sin Línea',
+                'linea': agg['vendedor_max'] or 'Sin Línea',
                 'convenio': '',
                 'perfil_cliente': 'Cliente General',
-                'vigente': float(r['vigente'] or 0),
-                'dias_1_30': float(r['dias_1_30'] or 0),
-                'dias_31_60': float(r['dias_31_60'] or 0),
-                'dias_61_90': float(r['dias_61_90'] or 0),
-                'dias_91_180': float(r['dias_91_180'] or 0),
-                'mas_180_dias': float(r['mas_180_dias'] or 0),
-                'total_deuda': float(r['total_deuda'] or 0),
-                'ultima_factura': str(r['ultima_factura']) if r['ultima_factura'] else None,
-                'proxima_fecha_vencimiento': str(r['proxima_fecha_vencimiento']) if r['proxima_fecha_vencimiento'] else None,
-                'responsable_cobro': r['responsable_cobro'] or 'Cartera',
-                'dias_mora_max': int(r['dias_mora_max'] or 0),
+                'vigente': round(agg['vigente'], 2),
+                'dias_1_30': round(agg['dias_1_30'], 2),
+                'dias_31_60': round(agg['dias_31_60'], 2),
+                'dias_61_90': round(agg['dias_61_90'], 2),
+                'dias_91_180': round(agg['dias_91_180'], 2),
+                'mas_180_dias': round(agg['mas_180_dias'], 2),
+                'total_deuda': round(agg['total_deuda'], 2),
+                'ultima_factura': None,
+                'proxima_fecha_vencimiento': None,
+                'responsable_cobro': 'Cartera',
+                'dias_mora_max': agg['dias_mora_max'],
                 'fuente_db': 'snapshot',
             })
-        logger.info("Cartera servida desde SnapCartera (PostgreSQL): %d clientes, corte %s", len(result), snap_fecha)
+        logger.info("Cartera desde SnapCarteraLinea (PostgreSQL): %d clientes, corte %s", len(result), snap_fecha)
         return result
     except Exception as exc:
-        logger.warning("SnapCartera no disponible, fallback a Saint: %s", exc)
+        logger.warning("_cartera_desde_snapshot falló, fallback a Saint: %s", exc)
         return None
 
 
@@ -617,7 +778,7 @@ def _cartera_cacheada(fecha_hasta, fecha_desde):
     with _key_lock(key):
         resultado = _cache_get_safe(key)
         if resultado is None:
-            resultado = _consultar_cartera_saint(fecha_hasta, fecha_desde)
+            resultado = _cartera_desde_snapshot(fecha_hasta) or _consultar_cartera_saint(fecha_hasta, fecha_desde)
             _cache_set_safe(key, resultado, CARTERA_CACHE_TTL)
     return resultado
 
@@ -907,10 +1068,10 @@ def _bancos_cacheada(anio, mes_filtro=None, ciudad_filtro=None, vendedor_filtro=
 
 
 def _db_tesoreria(anio):
-    candidatas_env = os.getenv("SAINT_TESORERIA_DB_CANDIDATES", "")
+    candidatas_env = _env("SAINT_TESORERIA_DB_CANDIDATES", default="")
     candidatas = [x.strip() for x in candidatas_env.split(",") if x.strip()]
     if not candidatas:
-        candidatas = ["EnterpriseAdmin_RP", "EnterpriseAdminDb", "Cierremes"]
+        candidatas = ["EnterpriseAdmin_RP", "Cierremes"]
     probe_sql = "SELECT COUNT(1) FROM [{db}].dbo.SAACXP WHERE YEAR(FechaE) = ?"
     return _descubrir_db("SAACXP", candidatas, probe_sql=probe_sql, probe_params=[anio])
 
@@ -1181,6 +1342,41 @@ def _consultar_tesoreria_dashboard(anio, mes_filtro=None, tipo_proveedor="todos"
         conn.close()
 
 
+def _tesoreria_desde_snapshot(anio, mes_filtro, tipo_proveedor):
+    """
+    Lee SnapTesoreria de PostgreSQL. Recalcula dias_para_vencer en proximos_pagos
+    con la fecha actual para no servir datos obsoletos en ese campo.
+    Retorna None si no hay snapshot disponible.
+    """
+    try:
+        snap = SnapTesoreria.objects.filter(
+            año=anio,
+            mes=mes_filtro,
+            tipo_proveedor=tipo_proveedor or "todos",
+        ).order_by("-generado_at").first()
+        if not snap:
+            return None
+        datos = dict(snap.datos_json)
+        hoy = date.today()
+        proximos = datos.get("proximos_pagos", [])
+        for pago in proximos:
+            fv = pago.get("fecha_vencimiento")
+            if fv:
+                try:
+                    dias = (date.fromisoformat(str(fv)) - hoy).days
+                    pago["dias_para_vencer"] = dias
+                except (ValueError, TypeError):
+                    pass
+        datos["proximos_pagos"] = proximos
+        datos["fuente_db"] = "snapshot"
+        datos["ultima_actualizacion"] = snap.generado_at.isoformat()
+        logger.info("Tesorería servida desde SnapTesoreria: año=%s mes=%s tipo=%s", anio, mes_filtro, tipo_proveedor)
+        return datos
+    except Exception as exc:
+        logger.warning("SnapTesoreria no disponible, fallback a Saint: %s", exc)
+        return None
+
+
 def _tesoreria_cacheada(anio, mes_filtro=None, tipo_proveedor="todos"):
     key_raw = f"{anio}|{mes_filtro or ''}|{tipo_proveedor or 'todos'}"
     key = f"tesoreria:dashboard:{hashlib.md5(key_raw.encode()).hexdigest()}"
@@ -1190,7 +1386,10 @@ def _tesoreria_cacheada(anio, mes_filtro=None, tipo_proveedor="todos"):
     with _key_lock(key):
         cached = _cache_get_safe(key)
         if cached is None:
-            cached = _consultar_tesoreria_dashboard(anio, mes_filtro, tipo_proveedor)
+            cached = (
+                _tesoreria_desde_snapshot(anio, mes_filtro, tipo_proveedor)
+                or _consultar_tesoreria_dashboard(anio, mes_filtro, tipo_proveedor)
+            )
             _cache_set_safe(key, cached, TESORERIA_CACHE_TTL)
     return cached
 
@@ -1348,15 +1547,18 @@ class DashboardResumenView(APIView):
 
         # ── Saint DB connectivity (cached 30 s to avoid blocking the dashboard) ──
         saint_ping_key = "saint:ping:30s"
-        saint_ok = _cache_get_safe(saint_ping_key)
-        if saint_ok is None:
-            try:
-                _conn = _saint_connect()
-                _conn.close()
-                saint_ok = True
-            except Exception:
-                saint_ok = False
-            _cache_set_safe(saint_ping_key, saint_ok, 30)
+        if _demo_mode_enabled():
+            saint_ok = False  # Sin VPN en demo — no intentar conexión
+        else:
+            saint_ok = _cache_get_safe(saint_ping_key)
+            if saint_ok is None:
+                try:
+                    _conn = _saint_connect()
+                    _conn.close()
+                    saint_ok = True
+                except Exception:
+                    saint_ok = False
+                _cache_set_safe(saint_ping_key, saint_ok, 30)
 
         # ── Redis connectivity ──
         redis_ok = False
@@ -1475,12 +1677,13 @@ class CarteraListView(APIView):
             fd = _to_date(fecha_desde, date(2000, 1, 1))
             raw = _cartera_cacheada(fh, fd)
             data = _consolidar_por_cliente(raw)
+            data = _aplicar_demo_mask_cartera_items(data)
             resp = Response(data)
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando cartera directa Saint: {str(e)}")
-            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("CarteraListView sin datos: %s", str(e))
+            return Response([])
 
 
 class LogEnvioListView(ListAPIView):
@@ -1503,15 +1706,57 @@ class CarteraFacturasView(APIView):
         if not cliente_nit:
             return Response({'error': 'cliente_nit es requerido'}, status=400)
 
+        fecha_hasta = _to_date(
+            request.query_params.get("fecha_hasta") or request.query_params.get("fecha"),
+            date.today(),
+        )
+        fecha_desde = _to_date(request.query_params.get("fecha_desde"), date(2000, 1, 1))
+        hoy = date.today()
+
+        # ── 1. SnapFactura (PostgreSQL) ───────────────────────────────────────
         try:
-            fecha_hasta = _to_date(
-                request.query_params.get("fecha_hasta") or request.query_params.get("fecha"),
-                date.today(),
+            snap_fecha = (
+                SnapFactura.objects
+                .filter(fecha_corte__lte=fecha_hasta)
+                .order_by('-fecha_corte')
+                .values_list('fecha_corte', flat=True)
+                .first()
             )
-            fecha_desde = _to_date(
-                request.query_params.get("fecha_desde"),
-                date(2000, 1, 1),
-            )
+            if snap_fecha:
+                qs = (
+                    SnapFactura.objects
+                    .filter(
+                        fecha_corte=snap_fecha,
+                        cliente_nit=cliente_nit,
+                        fecha_emision__lte=fecha_hasta,
+                        fecha_emision__gte=fecha_desde,
+                    )
+                    .order_by('fecha_vencimiento')
+                )
+                facturas = [
+                    {
+                        'num_doc': r.num_doc,
+                        'fecha_emision': str(r.fecha_emision) if r.fecha_emision else None,
+                        'fecha_vencimiento': str(r.fecha_vencimiento) if r.fecha_vencimiento else None,
+                        'dias_vencida': (hoy - r.fecha_vencimiento).days if r.fecha_vencimiento else 0,
+                        'saldo': float(r.saldo),
+                    }
+                    for r in qs
+                ]
+                if _demo_mode_enabled():
+                    for f in facturas:
+                        f["num_doc"] = f"DOC-{_mask_index(str(f.get('num_doc') or ''), modulo=999999):06d}"
+                        f["saldo"] = _mask_money(f.get("saldo"), f"{cliente_nit}:factura:{f.get('num_doc')}")
+                cliente_nit_out = _mask_nit(cliente_nit) if _demo_mode_enabled() else cliente_nit
+                return Response({'cliente_nit': cliente_nit_out, 'facturas': facturas, 'total': len(facturas)})
+        except Exception as exc:
+            logger.warning("SnapFactura no disponible para facturas, fallback Saint: %s", exc)
+
+        if _demo_mode_enabled():
+            return Response({"cliente_nit": cliente_nit, "facturas": [], "total": 0})
+
+        # ── 2. Fallback: Saint SQL Server directo ─────────────────────────────
+        try:
             db = _db_cartera(fecha_hasta)
             db_safe = _safe_db_name(db)
             doc_col = _safe_ident(_doc_column_saacxc(db))
@@ -1536,27 +1781,26 @@ class CarteraFacturasView(APIView):
             """.format(db=db_safe, doc_col=doc_col)
 
             cursor.execute(sql, (fecha_hasta, cliente_nit, fecha_hasta, fecha_desde))
-
-            facturas = []
-            for row in cursor.fetchall():
-                facturas.append({
+            facturas = [
+                {
                     'num_doc': row.num_doc,
                     'fecha_emision': row.fecha_emision,
                     'fecha_vencimiento': row.fecha_vencimiento,
                     'dias_vencida': row.dias_vencida,
-                    'saldo': float(row.saldo)
-                })
-
+                    'saldo': float(row.saldo),
+                }
+                for row in cursor.fetchall()
+            ]
+            if _demo_mode_enabled():
+                for f in facturas:
+                    f["num_doc"] = f"DOC-{_mask_index(str(f.get('num_doc') or ''), modulo=999999):06d}"
+                    f["saldo"] = _mask_money(f.get("saldo"), f"{cliente_nit}:factura:{f.get('num_doc')}")
             conn.close()
-
-            return Response({
-                'cliente_nit': cliente_nit,
-                'facturas': facturas,
-                'total': len(facturas)
-            })
+            cliente_nit_out = _mask_nit(cliente_nit) if _demo_mode_enabled() else cliente_nit
+            return Response({'cliente_nit': cliente_nit_out, 'facturas': facturas, 'total': len(facturas)})
 
         except Exception as e:
-            logger.error(f"Error consultando facturas: {str(e)}")
+            logger.error("Error consultando facturas: %s", str(e))
             return Response({'error': "Saint no disponible", "message": str(e)}, status=503)
 
 
@@ -1575,6 +1819,7 @@ class CarteraCiudadesView(APIView):
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
             cartera = _consolidar_por_cliente(_cartera_cacheada(fh, fd))
+            cartera = _aplicar_demo_mask_cartera_items(cartera)
 
             by_city = defaultdict(list)
             for c in cartera:
@@ -1627,8 +1872,8 @@ class CarteraCiudadesView(APIView):
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando cartera por ciudad (Saint): {str(e)}")
-            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("CarteraCiudadesView sin datos: %s", str(e))
+            return Response({"fecha_corte": None, "ciudades": [], "total_general": 0})
 
 
 class CarteraProximosVencimientosView(APIView):
@@ -1639,14 +1884,62 @@ class CarteraProximosVencimientosView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        hoy = date.today()
+        hasta = hoy + timedelta(days=20)
+
+        # ── 1. SnapFactura (PostgreSQL) ───────────────────────────────────────
         try:
-            db = _db_cartera(date.today())
+            snap_fecha = (
+                SnapFactura.objects
+                .filter(fecha_corte__lte=hoy)
+                .order_by("-fecha_corte")
+                .values_list("fecha_corte", flat=True)
+                .first()
+            )
+            if snap_fecha:
+                qs = (
+                    SnapFactura.objects
+                    .filter(
+                        fecha_corte=snap_fecha,
+                        fecha_vencimiento__gt=hoy,
+                        fecha_vencimiento__lte=hasta,
+                    )
+                    .order_by("fecha_vencimiento")[:50]
+                )
+                proximos = [
+                    {
+                        "cliente": r.cliente_nombre,
+                        "cliente_nit": r.cliente_nit,
+                        "num_doc": r.num_doc,
+                        "fecha_vencimiento": str(r.fecha_vencimiento),
+                        "saldo": float(r.saldo),
+                        "dias_para_vencer": (r.fecha_vencimiento - hoy).days,
+                        "linea": r.vendedor or "Sin Linea",
+                        "vendedor": r.vendedor or "Sin Linea",
+                        "fuente": "snapshot",
+                    }
+                    for r in qs
+                ]
+                payload = {
+                    "fecha_consulta": hoy,
+                    "proximos_vencimientos": proximos,
+                    "total": len(proximos),
+                }
+                return Response(_aplicar_demo_mask_proximos_vencimientos(payload))
+        except Exception as exc:
+            logger.warning("SnapFactura no disponible para vencimientos, fallback Saint: %s", exc)
+
+        # En DEMO_MODE no hay VPN → devolver vacío en lugar de 503
+        if _demo_mode_enabled():
+            return Response({"fecha_consulta": hoy, "proximos_vencimientos": [], "total": 0})
+
+        # ── 2. Fallback: Saint SQL Server directo ─────────────────────────────
+        try:
+            db = _db_cartera(hoy)
             db_safe = _safe_db_name(db)
             doc_col = _safe_ident(_doc_column_saacxc(db))
             conn = _saint_connect(db)
             cursor = conn.cursor()
-
-            fecha_hasta = date.today()
 
             sql = """
             SELECT TOP 50
@@ -1656,7 +1949,7 @@ class CarteraProximosVencimientosView(APIView):
                 CONVERT(varchar, TR.FechaV, 23)   AS fecha_vencimiento,
                 TR.Saldo    AS saldo,
                 DATEDIFF(day, ?, TR.FechaV)       AS dias_para_vencer,
-                ISNULL(VD.Descrip, 'Sin Línea') AS vendedor
+                ISNULL(VD.Descrip, 'Sin Linea') AS vendedor
             FROM [{db}].dbo.SAACXC TR
             JOIN  [{db}].dbo.SACLIE CL ON TR.CodClie  = CL.CodClie
             LEFT JOIN [{db}].dbo.SAVEND VD ON TR.CodVend = VD.CodVend
@@ -1667,32 +1960,31 @@ class CarteraProximosVencimientosView(APIView):
             ORDER BY TR.FechaV ASC
             """.format(db=db_safe, doc_col=doc_col)
 
-            cursor.execute(sql, (fecha_hasta, fecha_hasta, fecha_hasta))
-
-            proximos = []
-            for row in cursor.fetchall():
-                proximos.append({
-                    'cliente': row.cliente,
-                    'cliente_nit': row.cliente_nit,
-                    'num_doc': row.num_doc,
-                    'fecha_vencimiento': row.fecha_vencimiento,
-                    'saldo': float(row.saldo),
-                    'dias_para_vencer': row.dias_para_vencer,
-                    'linea': row.vendedor,    # nombre de línea desde SAVEND (no persona)
-                    'vendedor': row.vendedor  # campo heredado para compatibilidad
-                })
-
+            cursor.execute(sql, (hoy, hoy, hoy))
+            proximos = [
+                {
+                    "cliente": row.cliente,
+                    "cliente_nit": row.cliente_nit,
+                    "num_doc": row.num_doc,
+                    "fecha_vencimiento": row.fecha_vencimiento,
+                    "saldo": float(row.saldo),
+                    "dias_para_vencer": row.dias_para_vencer,
+                    "linea": row.vendedor,
+                    "vendedor": row.vendedor,
+                    "fuente": "saint",
+                }
+                for row in cursor.fetchall()
+            ]
             conn.close()
-
-            return Response({
-                'fecha_consulta': fecha_hasta,
-                'proximos_vencimientos': proximos,
-                'total': len(proximos)
-            })
-
+            payload = {
+                "fecha_consulta": hoy,
+                "proximos_vencimientos": proximos,
+                "total": len(proximos),
+            }
+            return Response(_aplicar_demo_mask_proximos_vencimientos(payload))
         except Exception as e:
-            logger.error(f"Error consultando próximos vencimientos: {str(e)}")
-            return Response({'error': "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("Saint no disponible para proximos-vencimientos: %s", str(e))
+            return Response({"fecha_consulta": hoy, "proximos_vencimientos": [], "total": 0})
 
 
 class CarteraAnalisisIAView(APIView):
@@ -2005,8 +2297,8 @@ class CarteraGruposView(APIView):
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error("Error CarteraGruposView (Saint): %s", str(e))
-            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("CarteraGruposView sin datos: %s", str(e))
+            return Response({"fecha_corte": None, "grupos": [], "total_general": 0, "total_ventas": 0, "pareto_clientes": []})
 
 
 # ─── Mapa ciudad → departamento (Colombia) ────────────────────────────────────
@@ -2066,12 +2358,21 @@ _CIUDAD_DEPARTAMENTO: dict[str, str] = {
     'Tulua': 'Valle del Cauca', 'Buga': 'Valle del Cauca',
     'Yumbo': 'Valle del Cauca', 'Cartago': 'Valle del Cauca',
     'Candelaria': 'Valle del Cauca', 'Florida': 'Valle del Cauca',
+    'Alcalá': 'Valle del Cauca', 'Alcala': 'Valle del Cauca',
+    'El Cerrito': 'Valle del Cauca', 'Jamundí': 'Valle del Cauca', 'Jamundi': 'Valle del Cauca',
+    'Pradera': 'Valle del Cauca', 'Roldanillo': 'Valle del Cauca',
+    'Sevilla': 'Valle del Cauca', 'Zarzal': 'Valle del Cauca',
+    'Dagua': 'Valle del Cauca',
     # Atlántico
     'Barranquilla': 'Atlántico', 'Soledad': 'Atlántico',
     'Malambo': 'Atlántico', 'Galapa': 'Atlántico',
+    'Baranoa': 'Atlántico', 'Puerto Colombia': 'Atlántico',
+    'Sabanalarga': 'Atlántico', 'Santo Tomás': 'Atlántico',
+    'Palmar de Varela': 'Atlántico', 'Ponedera': 'Atlántico',
     # Bolívar
-    'Cartagena': 'Bolívar', 'Magangué': 'Bolívar', 'Magangue': 'Bolívar',
-    'El Carmen de Bolívar': 'Bolívar',
+    'Cartagena': 'Bolívar', 'Cartagena de Indias': 'Bolívar',
+    'Magangué': 'Bolívar', 'Magangue': 'Bolívar',
+    'El Carmen de Bolívar': 'Bolívar', 'Mompós': 'Bolívar',
     # Santander
     'Bucaramanga': 'Santander', 'Floridablanca': 'Santander',
     'Girón': 'Santander', 'Giron': 'Santander',
@@ -2084,14 +2385,27 @@ _CIUDAD_DEPARTAMENTO: dict[str, str] = {
     'Fusagasugá': 'Cundinamarca', 'Fusagasuga': 'Cundinamarca',
     'Mosquera': 'Cundinamarca', 'Madrid': 'Cundinamarca',
     'Girardot': 'Cundinamarca', 'La Mesa': 'Cundinamarca',
+    'Tenjo': 'Cundinamarca', 'Cajicá': 'Cundinamarca', 'Cajica': 'Cundinamarca',
+    'Tabio': 'Cundinamarca', 'Tocancipá': 'Cundinamarca', 'Tocancipa': 'Cundinamarca',
+    'Sopó': 'Cundinamarca', 'Sopo': 'Cundinamarca',
+    'Sibaté': 'Cundinamarca', 'Sibate': 'Cundinamarca',
+    'La Calera': 'Cundinamarca', 'Cota': 'Cundinamarca',
+    'Funza': 'Cundinamarca', 'Bojacá': 'Cundinamarca',
     # Risaralda
     'Pereira': 'Risaralda', 'Dosquebradas': 'Risaralda',
     'La Virginia': 'Risaralda', 'Santa Rosa de Cabal': 'Risaralda',
     # Caldas
     'Manizales': 'Caldas', 'La Dorada': 'Caldas', 'Chinchiná': 'Caldas',
+    'Aguadas': 'Caldas', 'Anserma': 'Caldas', 'Manzanares': 'Caldas',
+    'Neira': 'Caldas', 'Palestina': 'Caldas', 'Riosucio': 'Caldas',
+    'Salamina': 'Caldas', 'Supía': 'Caldas', 'Supia': 'Caldas',
+    'Villamaría': 'Caldas', 'Villamaria': 'Caldas',
     # Tolima
     'Ibagué': 'Tolima', 'Ibague': 'Tolima', 'Espinal': 'Tolima',
     'El Espinal': 'Tolima', 'Melgar': 'Tolima',
+    'Alpujarra': 'Tolima', 'Ataco': 'Tolima', 'Chaparral': 'Tolima',
+    'Flandes': 'Tolima', 'Honda': 'Tolima', 'Mariquita': 'Tolima',
+    'Líbano': 'Tolima', 'Libano': 'Tolima', 'Purificación': 'Tolima',
     # Huila
     'Neiva': 'Huila', 'Pitalito': 'Huila', 'Garzón': 'Huila',
     'Garzon': 'Huila', 'La Plata': 'Huila',
@@ -2107,6 +2421,9 @@ _CIUDAD_DEPARTAMENTO: dict[str, str] = {
     # Córdoba
     'Montería': 'Córdoba', 'Monteria': 'Córdoba',
     'Cereté': 'Córdoba', 'Cerete': 'Córdoba', 'Lorica': 'Córdoba',
+    'Ayapel': 'Córdoba', 'Sahagún': 'Córdoba', 'Sahagun': 'Córdoba',
+    'Montelíbano': 'Córdoba', 'Montelibano': 'Córdoba',
+    'Puerto Libertador': 'Córdoba', 'Tierralta': 'Córdoba',
     # Cesar
     'Valledupar': 'Cesar', 'Aguachica': 'Cesar',
     # Magdalena
@@ -2149,7 +2466,7 @@ def _normalizar_ciudad(valor: str) -> str:
         return ""
     v = str(valor).strip()
     v = unicodedata.normalize('NFKD', v).encode('ascii', 'ignore').decode('ascii').lower()
-    v = v.replace(".", " ").replace("-", " ").replace("_", " ")
+    v = v.replace(".", " ").replace("-", " ").replace("_", " ").replace(",", " ")
     v = re.sub(r"\s+", " ", v).strip()
 
     # Prefijos frecuentes en fuentes de datos
@@ -2227,6 +2544,7 @@ class CarteraRegionesView(APIView):
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
             cartera = _consolidar_por_cliente(_cartera_cacheada(fh, fd))
+            cartera = _aplicar_demo_mask_cartera_items(cartera)
 
             total_general = sum(float(c.get("total_deuda") or 0) for c in cartera)
             fh_str = cartera[0].get("fecha_corte", str(fh)) if cartera else str(fh)
@@ -2333,16 +2651,70 @@ class CarteraRegionesView(APIView):
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando cartera por región (Saint): {str(e)}")
-            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("CarteraRegionesView sin datos: %s", str(e))
+            return Response({"fecha_corte": None, "regiones": [], "total_general": 0})
+
+
+def _comercial_desde_snapshot(fecha_hasta):
+    """
+    Lee SnapCarteraLinea (PostgreSQL) y devuelve lista con el mismo formato
+    que _consultar_cartera_saint. Retorna None si no hay snapshot reciente.
+    """
+    try:
+        snap_fecha = (
+            SnapCarteraLinea.objects
+            .filter(fecha_corte__lte=fecha_hasta)
+            .order_by('-fecha_corte')
+            .values_list('fecha_corte', flat=True)
+            .first()
+        )
+        if not snap_fecha:
+            return None
+        rows = list(
+            SnapCarteraLinea.objects
+            .filter(fecha_corte=snap_fecha)
+            .order_by('-total_deuda')
+            .values(
+                'cliente_nit', 'cliente_nombre', 'cod_vend', 'vendedor', 'linea',
+                'ciudad', 'convenio', 'vigente', 'dias_1_30', 'dias_31_60',
+                'dias_61_90', 'dias_91_180', 'mas_180_dias', 'total_deuda', 'dias_mora_max',
+            )
+        )
+        if not rows:
+            return None
+        result = []
+        for r in rows:
+            result.append({
+                'fecha_corte':    str(snap_fecha),
+                'cliente_nit':    r['cliente_nit'],
+                'cliente_nombre': r['cliente_nombre'],
+                'cod_vend':       r['cod_vend'] or '',
+                'vendedor':       r['vendedor'] or 'Sin Línea',
+                'linea':          r['linea'] or '',
+                'ciudad':         r['ciudad'] or 'Sin Ciudad',
+                'convenio':       r['convenio'] or '',
+                'vigente':        float(r['vigente'] or 0),
+                'dias_1_30':      float(r['dias_1_30'] or 0),
+                'dias_31_60':     float(r['dias_31_60'] or 0),
+                'dias_61_90':     float(r['dias_61_90'] or 0),
+                'dias_91_180':    float(r['dias_91_180'] or 0),
+                'mas_180_dias':   float(r['mas_180_dias'] or 0),
+                'total_deuda':    float(r['total_deuda'] or 0),
+                'dias_mora_max':  int(r['dias_mora_max'] or 0),
+                'fuente_db':      'snapshot',
+            })
+        logger.info("Cartera líneas desde SnapCarteraLinea: %d registros, corte %s", len(result), snap_fecha)
+        return result
+    except Exception as exc:
+        logger.warning("SnapCarteraLinea no disponible, fallback Saint: %s", exc)
+        return None
 
 
 class CarteraComercialView(APIView):
     """
     GET /api/cartera/comerciales/
     Retorna cartera agrupada por Línea de Producto (CodVend/SAVEND).
-    Cada "línea" lista los clientes que tienen deuda en esa línea.
-    Usa datos crudos (por-línea) directamente de Saint.
+    Fuente primaria: SnapCarteraLinea (PostgreSQL). Fallback: Saint directo.
     """
     permission_classes = [IsAuthenticated]
 
@@ -2353,8 +2725,8 @@ class CarteraComercialView(APIView):
         try:
             fh = _to_date(fecha or fecha_hasta, timezone.localdate())
             fd = _to_date(fecha_desde, date(2000, 1, 1))
-            # Datos crudos por (cliente, línea) — NO consolidar aquí
-            cartera_raw = _cartera_cacheada(fh, fd)
+            cartera_raw = _comercial_desde_snapshot(fh) or _cartera_cacheada(fh, fd)
+            cartera_raw = _aplicar_demo_mask_cartera_items(cartera_raw)
 
             # Agrupar por cod_vend (código de línea)
             by_linea: dict = defaultdict(list)
@@ -2410,8 +2782,8 @@ class CarteraComercialView(APIView):
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando cartera por línea (Saint): {str(e)}")
-            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("CarteraComercialView sin datos: %s", str(e))
+            return Response([])
 
 
 class DashboardBancosView(APIView):
@@ -2528,12 +2900,14 @@ class DashboardTesoreriaView(APIView):
         tipo_proveedor = (request.query_params.get("tipo_proveedor") or "todos").strip().lower()
         mes_filtro = int(mes) if str(mes).isdigit() else None
         try:
-            resp = Response(_tesoreria_cacheada(año, mes_filtro, tipo_proveedor))
+            data = _tesoreria_cacheada(año, mes_filtro, tipo_proveedor)
+            data = _aplicar_demo_mask_tesoreria(data)
+            resp = Response(data)
             resp["Cache-Control"] = "private, max-age=60"
             return resp
         except Exception as e:
-            logger.error(f"Error consultando dashboard tesorería en Saint: {str(e)}")
-            return Response({"error": "Saint no disponible", "message": str(e)}, status=503)
+            logger.warning("DashboardTesoreriaView sin datos: %s", str(e))
+            return Response({"error": "Sin datos disponibles", "message": str(e)}, status=200)
 
 
 # ─── Grupos empresariales CRUD ────────────────────────────────────────────────
@@ -2688,3 +3062,313 @@ class MiembrosGrupoView(APIView):
         _invalidar_cache_grupos()
         logger.info("Miembro '%s' eliminado de grupo '%s' por usuario=%s", nombre, g.nombre, request.user)
         return Response(status=204)
+
+
+# ── Saldo a favor ────────────────────────────────────────────────────────────
+
+
+def _saldo_favor_desde_snapshot(fecha_hasta=None):
+    """
+    Devuelve la lista de saldos a favor para la fecha de corte más reciente
+    disponible en SnapSaldoFavor. Agrega ORM-level: sin loops sobre filas.
+    Retorna (fecha_corte, queryset) o (None, None) si no hay datos.
+    """
+    from django.utils import timezone as _tz
+    fecha_hasta = fecha_hasta or _tz.localdate()
+    snap_fecha = (
+        SnapSaldoFavor.objects
+        .filter(fecha_corte__lte=fecha_hasta)
+        .order_by("-fecha_corte")
+        .values_list("fecha_corte", flat=True)
+        .first()
+    )
+    if not snap_fecha:
+        return None, None
+    qs = (
+        SnapSaldoFavor.objects
+        .filter(fecha_corte=snap_fecha)
+        .order_by("-total_saldo_favor")
+    )
+    return snap_fecha, qs
+
+
+def _saldo_favor_por_nit(nit: str, fecha_hasta=None):
+    """
+    Retorna el registro SnapSaldoFavor del NIT para la fecha más reciente, o None.
+    """
+    from django.utils import timezone as _tz
+    fecha_hasta = fecha_hasta or _tz.localdate()
+    return (
+        SnapSaldoFavor.objects
+        .filter(cliente_nit=nit, fecha_corte__lte=fecha_hasta)
+        .order_by("-fecha_corte")
+        .first()
+    )
+
+
+class SaldoFavorListView(APIView):
+    """
+    GET /api/cartera/saldo-favor/
+    Devuelve todos los clientes con saldo a favor para la fecha de corte más reciente.
+
+    Query params:
+        fecha_hasta  YYYY-MM-DD (opcional, default: hoy)
+        nit          filtrar por NIT específico
+
+    Response:
+        {
+            "fecha_corte": "2026-04-20",
+            "total_clientes": 12,
+            "total_saldo_favor": 15000000.00,
+            "clientes": [
+                {
+                    "cliente_nit": "...",
+                    "cliente_nombre": "...",
+                    "num_documentos": 3,
+                    "total_saldo_favor": 1200000.00,
+                    "saldo_neto": null
+                },
+                ...
+            ]
+        }
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.reporteria.api.serializers import SnapSaldoFavorSerializer
+        from django.db.models import Sum
+
+        fecha_hasta_str = request.query_params.get("fecha_hasta")
+        nit_filtro = request.query_params.get("nit", "").strip()
+
+        fecha_hasta = None
+        if fecha_hasta_str:
+            try:
+                from datetime import date as _date
+                fecha_hasta = _date.fromisoformat(fecha_hasta_str)
+            except ValueError:
+                return Response({"error": "fecha_hasta inválida, use YYYY-MM-DD."}, status=400)
+
+        snap_fecha, qs = _saldo_favor_desde_snapshot(fecha_hasta)
+        if not snap_fecha:
+            return Response({
+                "fecha_corte": None,
+                "total_clientes": 0,
+                "total_saldo_favor": 0,
+                "clientes": [],
+            })
+
+        if nit_filtro:
+            qs = qs.filter(cliente_nit=nit_filtro)
+
+        # Sumar totales a nivel ORM (no traer filas a Python)
+        agg = qs.aggregate(
+            total_sf=Sum("total_saldo_favor"),
+            total_docs=Sum("num_documentos"),
+        )
+
+        # Construir cartera_map para saldo_neto: {nit: total_deuda}
+        cartera_map = {}
+        try:
+            from apps.reporteria.models import SnapCarteraLinea as _SCL
+            from django.db.models import Sum as _Sum
+            snap_cartera_fecha = (
+                SnapCarteraLinea.objects
+                .filter(fecha_corte__lte=snap_fecha)
+                .order_by("-fecha_corte")
+                .values_list("fecha_corte", flat=True)
+                .first()
+            )
+            if snap_cartera_fecha:
+                cartera_map = dict(
+                    SnapCarteraLinea.objects
+                    .filter(fecha_corte=snap_cartera_fecha)
+                    .values("cliente_nit")
+                    .annotate(td=_Sum("total_deuda"))
+                    .values_list("cliente_nit", "td")
+                )
+        except Exception:
+            pass
+
+        serializer = SnapSaldoFavorSerializer(
+            qs, many=True, context={"cartera_map": cartera_map}
+        )
+        return Response({
+            "fecha_corte": str(snap_fecha),
+            "total_clientes": qs.count(),
+            "total_saldo_favor": float(agg["total_sf"] or 0),
+            "clientes": serializer.data,
+        })
+
+
+class SaldoFavorClienteView(APIView):
+    """
+    GET /api/cartera/saldo-favor/<nit>/
+    Retorna el saldo a favor del NIT especificado para la fecha más reciente.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, nit):
+        from apps.reporteria.api.serializers import SnapSaldoFavorSerializer
+
+        fecha_hasta_str = request.query_params.get("fecha_hasta")
+        fecha_hasta = None
+        if fecha_hasta_str:
+            try:
+                from datetime import date as _date
+                fecha_hasta = _date.fromisoformat(fecha_hasta_str)
+            except ValueError:
+                return Response({"error": "fecha_hasta inválida, use YYYY-MM-DD."}, status=400)
+
+        obj = _saldo_favor_por_nit(nit, fecha_hasta)
+        if not obj:
+            return Response({
+                "cliente_nit": nit,
+                "fecha_corte": None,
+                "total_saldo_favor": 0,
+                "num_documentos": 0,
+                "saldo_neto": None,
+            })
+
+        serializer = SnapSaldoFavorSerializer(obj)
+        return Response(serializer.data)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# TABLERO POR COMERCIAL / ASESOR
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _asesor_para_linea(asesor_maxilo: str, asesor_ortopedia: str, linea: str) -> str:
+    """Devuelve el asesor que corresponde a la línea según nombre de línea."""
+    if 'ortoped' in linea.lower() and asesor_ortopedia:
+        return asesor_ortopedia
+    return asesor_maxilo or asesor_ortopedia or ''
+
+
+class CarteraPorAsesorView(APIView):
+    """
+    GET /api/cartera/asesores/
+    Retorna cartera agrupada por asesor comercial (desde SnapAsesor + SnapCarteraLinea).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from collections import defaultdict
+
+        fecha = (
+            request.query_params.get('fecha')
+            or request.query_params.get('fecha_hasta')
+        )
+        fh = _to_date(fecha, timezone.localdate())
+
+        # ─── Cargar SnapCarteraLinea ────────────────────────────────────────
+        lineas_qs = SnapCarteraLinea.objects.filter(fecha_corte=fh)
+        if not lineas_qs.exists():
+            ultima = (
+                SnapCarteraLinea.objects
+                .order_by('-fecha_corte')
+                .values_list('fecha_corte', flat=True)
+                .first()
+            )
+            if ultima:
+                lineas_qs = SnapCarteraLinea.objects.filter(fecha_corte=ultima)
+                fh = ultima
+
+        # ─── Cargar SnapAsesor ──────────────────────────────────────────────
+        asesores_qs = SnapAsesor.objects.filter(fecha_corte=fh)
+        if not asesores_qs.exists():
+            ultima_a = (
+                SnapAsesor.objects
+                .order_by('-fecha_corte')
+                .values_list('fecha_corte', flat=True)
+                .first()
+            )
+            if ultima_a:
+                asesores_qs = SnapAsesor.objects.filter(fecha_corte=ultima_a)
+
+        asesor_map = {
+            a.cliente_nit: {'maxilo': a.asesor_maxilo, 'ortopedia': a.asesor_ortopedia}
+            for a in asesores_qs
+        }
+
+        # ─── Agregar por asesor ─────────────────────────────────────────────
+        buckets: dict = defaultdict(lambda: {
+            'lineas': set(),
+            'clientes': {},
+            'total_deuda': 0.0, 'vigente': 0.0,
+            'dias_1_30': 0.0, 'dias_31_60': 0.0, 'dias_61_90': 0.0,
+            'dias_91_180': 0.0, 'mas_180_dias': 0.0,
+            'total_vencida': 0.0, 'mora_90': 0.0,
+        })
+
+        total_general = 0.0
+
+        for row in lineas_qs:
+            nit  = row.cliente_nit
+            info = asesor_map.get(nit, {})
+            nombre = _asesor_para_linea(
+                info.get('maxilo', ''), info.get('ortopedia', ''), row.linea or ''
+            ) or 'Sin asesor asignado'
+
+            b = buckets[nombre]
+            b['lineas'].add(row.linea or 'Sin línea')
+
+            td      = float(row.total_deuda   or 0)
+            vig     = float(row.vigente        or 0)
+            d130    = float(row.dias_1_30      or 0)
+            d3160   = float(row.dias_31_60     or 0)
+            d6190   = float(row.dias_61_90     or 0)
+            d91180  = float(row.dias_91_180    or 0)
+            d180    = float(row.mas_180_dias   or 0)
+
+            b['total_deuda']  += td
+            b['vigente']      += vig
+            b['dias_1_30']    += d130
+            b['dias_31_60']   += d3160
+            b['dias_61_90']   += d6190
+            b['dias_91_180']  += d91180
+            b['mas_180_dias'] += d180
+            b['total_vencida']+= d130 + d3160 + d6190 + d91180 + d180
+            b['mora_90']      += d91180 + d180
+            total_general     += td
+
+            if nit not in b['clientes']:
+                b['clientes'][nit] = {
+                    'cliente_nit':    nit,
+                    'cliente_nombre': row.cliente_nombre,
+                    'ciudad':         row.ciudad or '',
+                    'total_deuda': 0.0, 'vigente': 0.0,
+                    'dias_91_180': 0.0, 'mas_180_dias': 0.0,
+                    'dias_mora_max': 0,
+                }
+            c = b['clientes'][nit]
+            c['total_deuda']  += td
+            c['vigente']      += vig
+            c['dias_91_180']  += d91180
+            c['mas_180_dias'] += d180
+            c['dias_mora_max'] = max(c['dias_mora_max'], row.dias_mora_max or 0)
+
+        # ─── Construir resultado ordenado por cartera desc ──────────────────
+        result = []
+        for nombre, b in sorted(buckets.items(), key=lambda x: -x[1]['total_deuda']):
+            pct = round(b['total_deuda'] / total_general * 100, 2) if total_general else 0
+            clientes_list = sorted(b['clientes'].values(), key=lambda c: -c['total_deuda'])
+            result.append({
+                'asesor':          nombre,
+                'clientes_count':  len(b['clientes']),
+                'lineas':          sorted(b['lineas']),
+                'total_deuda':     round(b['total_deuda'],   2),
+                'vigente':         round(b['vigente'],        2),
+                'total_vencida':   round(b['total_vencida'],  2),
+                'mora_90':         round(b['mora_90'],         2),
+                'porcentaje':      pct,
+                'clientes':        clientes_list,
+            })
+
+        resp = Response({
+            'fecha_corte':   str(fh),
+            'asesores':      result,
+            'total_general': round(total_general, 2),
+        })
+        resp['Cache-Control'] = 'private, max-age=60'
+        return resp

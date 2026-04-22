@@ -3,6 +3,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.views.generic import RedirectView
 from django.urls import include, path
+from django.http import JsonResponse
 
 from apps.agente.views import AgenteChatAdminView, ConversacionAgenteDeletarView, ConversacionAgenteRenombrarView
 from apps.core.unfold_views import panel_cartera_view, panel_operacion_view, panel_bancos_view
@@ -43,6 +44,7 @@ urlpatterns = [
     path("api/", include("apps.usuarios.api.urls")),
     path("api/", include("apps.reporteria.api.urls")),
     path("api/", include("apps.agente.api.urls")),
+    path("healthz/", lambda request: JsonResponse({"ok": True}), name="healthz"),
 ]
 
 if settings.AGENTE_ENABLE_WHATSAPP:

@@ -9,6 +9,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
 SECRET_KEY = config("DJANGO_SECRET_KEY")
 DEBUG = config("DJANGO_DEBUG", default=False, cast=bool)
 ALLOWED_HOSTS = config("DJANGO_ALLOWED_HOSTS", cast=Csv())
+DEMO_MODE = config("DEMO_MODE", default=False, cast=bool)
+ACCESS_TOKEN_REQUIRED = config("ACCESS_TOKEN_REQUIRED", default=False, cast=bool)
+ACCESS_TOKEN = config("ACCESS_TOKEN", default="")
 
 DJANGO_APPS = [
     "unfold",
@@ -52,12 +55,23 @@ MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.locale.LocaleMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "apps.core.middleware.TunnelTokenMiddleware",
+    "apps.core.middleware.DemoModeMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "auditlog.middleware.AuditlogMiddleware",
 ]
+
+# ── Cloudflare Tunnel / Demo ──────────────────────────────────────────────────
+# Lista de orígenes de confianza para CSRF (incluye el wildcard de trycloudflare).
+# En producción normal esto se puede dejar vacío o solo con el dominio propio.
+CSRF_TRUSTED_ORIGINS = config(
+    "CSRF_TRUSTED_ORIGINS",
+    default="http://localhost:5173,http://localhost:8000",
+    cast=Csv(),
+)
 
 ROOT_URLCONF = "config.urls"
 
@@ -382,7 +396,10 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 if not DEBUG:
     (BASE_DIR / "logs").mkdir(parents=True, exist_ok=True)
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-    SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=True, cast=bool)
+    # En modo túnel (Cloudflare → Vite → Django) el header X-Forwarded-Proto
+    # no llega al backend porque Vite abre una nueva conexión HTTP.
+    # Poner SECURE_SSL_REDIRECT=False en .env cuando se usa cloudflared.
+    SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=False, cast=bool)
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=31536000, cast=int)

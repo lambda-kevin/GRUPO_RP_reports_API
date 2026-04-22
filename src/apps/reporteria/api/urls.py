@@ -7,6 +7,7 @@ from .views import (
     DashboardBancosView, DashboardTesoreriaView,
     EnviarReporteCarteraView, DestinatariosCarteraView, DestinatarioCarteraDetailView,
     GruposEmpresarialesView, GrupoEmpresarialDetailView, MiembrosGrupoView,
+    SaldoFavorListView, SaldoFavorClienteView, CarteraPorAsesorView,
 )
 
 urlpatterns = [
@@ -29,5 +30,8 @@ urlpatterns = [
     path("grupos-empresariales/<uuid:pk>/", GrupoEmpresarialDetailView.as_view(), name="grupos-empresariales-detail"),
     path("grupos-empresariales/<uuid:pk>/miembros/", MiembrosGrupoView.as_view(), name="grupos-miembros-list"),
     path("grupos-empresariales/<uuid:pk>/miembros/<uuid:miembro_id>/", MiembrosGrupoView.as_view(), name="grupos-miembro-detail"),
+    path("cartera/saldo-favor/", SaldoFavorListView.as_view(), name="saldo-favor-list"),
+    path("cartera/saldo-favor/<str:nit>/", SaldoFavorClienteView.as_view(), name="saldo-favor-cliente"),
+    path("cartera/asesores/", CarteraPorAsesorView.as_view(), name="cartera-asesores"),
     path("logs/", LogEnvioListView.as_view(), name="logs-list"),
 ]
