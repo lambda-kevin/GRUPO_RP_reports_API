@@ -2,7 +2,7 @@ x-app-common: &app-common
   build:
     context: .
     dockerfile: Dockerfile
-  image: rp_dental_backend:latest
+  image: rp_backend:latest
   env_file: .env
   environment:
     POSTGRES_HOST: postgres
@@ -38,7 +38,7 @@ services:
       --timeout=${GUNICORN_TIMEOUT:-120}
       --access-logfile - --error-logfile -"
     ports:
-      - "${WEB_PORT:-8000}:8000"
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
     mem_limit: 768m
     mem_reservation: 384m
     healthcheck:

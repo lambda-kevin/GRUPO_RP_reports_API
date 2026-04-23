@@ -214,6 +214,34 @@ Tablas consultadas:
 
 La conexión usa `TrustServerCertificate=yes` y timeout de 15 s. Los resultados se cachean en Redis (600 s para cartera, 300 s para bancos).
 
+### Pipeline ETL atómico (staging → core → dw)
+
+Se incluye el comando `sync_saint_atomic` para extracción robusta por VPN y construcción idempotente en PostgreSQL:
+
+- Extracción por lotes (`fetchmany`) para tablas pesadas.
+- Reintentos con backoff exponencial para conectividad VPN/SQL Server.
+- Carga *as-is* idempotente en `staging` con `TRUNCATE`.
+- Normalización de columnas a `snake_case` en `core`.
+- Upsert en `core` con `ON CONFLICT` cuando hay PK disponible.
+- Transformación atómica a esquema analítico `dw` (dimensiones/hechos + vista de resumen).
+
+Ejemplos:
+
+```bash
+# Ejecución única con tablas por defecto:
+# EnterpriseAdmin_RP.SACLIE, EnterpriseAdmin_RP.SAOFER, CIRUGIAS.CIRUGIAS
+python manage.py sync_saint_atomic
+
+# Tablas explícitas
+python manage.py sync_saint_atomic --tables "EnterpriseAdmin_RP.SACLIE,EnterpriseAdmin_RP.SAOFER,CIRUGIAS.CIRUGIAS"
+
+# Ajuste de lotes/reintentos
+python manage.py sync_saint_atomic --chunk-size 10000 --max-retries 5 --retry-delay 8
+
+# Modo reactivo (re-ejecuta cada 300s)
+python manage.py sync_saint_atomic --watch-seconds 300
+```
+
 ---
 
 ## Comandos útiles
@@ -265,3 +293,74 @@ docker compose logs -f celery
 - Reportería generada desde snapshots, no con consultas directas durante la distribución.
 - Agente IA con contexto enriquecido de cartera, bancos y pedidos activos.
 - Errores Anthropic tipados (`ErrorCreditos`, `ErrorRateLimit`, `ErrorConexion`) con retry y backoff exponencial.
+
+---
+
+## Exposición segura para revisión externa (Cloudflare Tunnel + DEMO_MODE)
+
+### 1) Aislar PostgreSQL en Docker
+
+En `docker-compose.yml`, el servicio `postgres` **no debe tener** sección `ports`. Debe quedar accesible solo por red interna de Docker (`hub_net`) para `web/celery`.
+
+### 2) Activar capa de privacidad
+
+Configura en `.env`:
+
+```env
+DEMO_MODE=True
+ACCESS_TOKEN_REQUIRED=True
+ACCESS_TOKEN=token-largo-y-unico
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,demo-rp.tu-dominio.com
+DJANGO_DEBUG=False
+```
+
+Con `DEMO_MODE=True`, endpoints de **Cartera** y **Tesorería** ofuscan nombres/montos para revisión.
+
+### 3) Middleware de acceso
+
+Con `ACCESS_TOKEN_REQUIRED=True`, todas las rutas (excepto `/healthz`, `/static`, `/media`) requieren token:
+
+- Query param: `?token=...`
+- Header: `X-Access-Token: ...`
+- Header: `Authorization: Bearer ...`
+
+### 4) Instalar y configurar cloudflared (Windows)
+
+Instalación:
+
+```powershell
+winget install --id Cloudflare.cloudflared -e
+```
+
+Login y creación de túnel:
+
+```powershell
+cloudflared tunnel login
+cloudflared tunnel create rp-demo
+cloudflared tunnel route dns rp-demo demo-rp.tu-dominio.com
+```
+
+Copia `scripts\cloudflared-config.yml.example` a `C:\Users\<usuario>\.cloudflared\config.yml` y reemplaza:
+- `tunnel`
+- `credentials-file`
+- `hostname`
+
+### 5) Ejecución segura (app + túnel)
+
+Levantar app:
+
+```powershell
+docker compose up -d --build
+```
+
+Levantar túnel:
+
+```powershell
+cloudflared tunnel run rp-demo
+```
+
+Acceso recomendado:
+
+```text
+https://demo-rp.tu-dominio.com/?token=TU_TOKEN
+```

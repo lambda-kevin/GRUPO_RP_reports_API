@@ -1,0 +1,336 @@
+[
+  {
+    "model": "reporteria.grupoempresarial",
+    "pk": "00000000-0000-0000-0000-000000000001",
+    "fields": {
+      "nombre": "Grupo Zentria",
+      "peso": 1,
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.grupoempresarial",
+    "pk": "00000000-0000-0000-0000-000000000002",
+    "fields": {
+      "nombre": "Grupo SURA",
+      "peso": 2,
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.grupoempresarial",
+    "pk": "00000000-0000-0000-0000-000000000003",
+    "fields": {
+      "nombre": "Grupo Quirónsalud",
+      "peso": 3,
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.grupoempresarial",
+    "pk": "00000000-0000-0000-0000-000000000004",
+    "fields": {
+      "nombre": "Grupo AUNA",
+      "peso": 4,
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000001",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "AVIDANTI SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000002",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "ANGIOGRAFIA DE COLOMBIA SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000003",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "CLINICA AVIDANTI ARMENIA SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000004",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "CLINICA BLAS DE LEZO SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000005",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "CLINICA CHIA SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000006",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "CLINICA LA MILAGROSA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000007",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "CLINICA MEDIESP SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000008",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "DIACOR SOACHA ZONA FRANCA SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000009",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "INVERCLINICAS SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000010",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "ONCOLOGOS DEL OCCIDENTE SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000011",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "ORGANIZACION CLINICA GENERAL DEL NORTE SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0001-0000-000000000012",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000001",
+      "nombre_cliente": "SOCIEDAD SAN JOSE DE TORICES SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0002-0000-000000000001",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000002",
+      "nombre_cliente": "EPS SURAMERICANA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0002-0000-000000000002",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000002",
+      "nombre_cliente": "SEGUROS DE RIESGOS LABORALES SURAMERICANA SA",
+      "activo": false,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0002-0000-000000000003",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000002",
+      "nombre_cliente": "SEGUROS DE VIDA SURAMERICANA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0002-0000-000000000004",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000002",
+      "nombre_cliente": "SEGUROS GENERALES SURAMERICANA SA",
+      "activo": false,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0002-0000-000000000005",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000002",
+      "nombre_cliente": "SERVICIOS DE SALUD IPS SURAMERICANA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0003-0000-000000000001",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000003",
+      "nombre_cliente": "CLINICA IMBANACO SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0003-0000-000000000002",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000003",
+      "nombre_cliente": "CLINICA MEDELLIN SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0003-0000-000000000003",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000003",
+      "nombre_cliente": "INVERSIONES MEDICAS DE ANTIOQUIA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0003-0000-000000000004",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000003",
+      "nombre_cliente": "CENTRO ONCOLOGICO DE ANTIOQUIA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0003-0000-000000000005",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000003",
+      "nombre_cliente": "CLINICA OFTALMOLOGICA DE ANTIOQUIA SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0003-0000-000000000006",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000003",
+      "nombre_cliente": "FUNDACION COLOMBIANA DE CANCEROLOGIA CLINICA VIDA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0004-0000-000000000001",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000004",
+      "nombre_cliente": "PROMOTORA MEDICA LAS AMERICAS SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0004-0000-000000000002",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000004",
+      "nombre_cliente": "CLINICA PORTO AZUL SA",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  },
+  {
+    "model": "reporteria.miembrogrupoempresarial",
+    "pk": "00000000-0000-0004-0000-000000000003",
+    "fields": {
+      "grupo": "00000000-0000-0000-0000-000000000004",
+      "nombre_cliente": "ONCOMEDICA SAS",
+      "activo": true,
+      "created_at": "2026-04-17T00:00:00Z",
+      "updated_at": "2026-04-17T00:00:00Z"
+    }
+  }
+]
