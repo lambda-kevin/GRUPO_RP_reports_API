@@ -46,6 +46,7 @@ LOCAL_APPS = [
     "apps.saint_sync",
     "apps.reporteria",
     "apps.agente",
+    "apps.bancos",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS

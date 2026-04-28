@@ -44,6 +44,7 @@ urlpatterns = [
     path("api/", include("apps.usuarios.api.urls")),
     path("api/", include("apps.reporteria.api.urls")),
     path("api/", include("apps.agente.api.urls")),
+    path("api/", include("apps.bancos.api.urls")),
     path("healthz/", lambda request: JsonResponse({"ok": True}), name="healthz"),
 ]
 
